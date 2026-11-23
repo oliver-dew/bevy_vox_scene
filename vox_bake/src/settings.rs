@@ -84,6 +84,19 @@ pub enum VoxelTextureMode {
     Palette,
 }
 
+impl VoxelTextureMode {
+    /// Return active baked AO settings with the sampling depth clamped.
+    pub fn baked_ambient_occlusion(self) -> Option<AmbientOcclusionSettings> {
+        let Self::Packed(pack) = self else {
+            return None;
+        };
+        let mut ao = pack.ambient_occlusion?;
+        ao.depth = ao.depth.min(8);
+        ao.intensity = crate::sanitized_ambient_occlusion_intensity(ao.intensity);
+        (ao.depth > 0 && ao.intensity > 0.0).then_some(ao)
+    }
+}
+
 impl Default for VoxelTextureMode {
     fn default() -> Self {
         Self::Packed(TexturePackSettings::default())

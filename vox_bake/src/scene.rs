@@ -53,22 +53,22 @@ pub enum BakedSceneGraphNode {
 
 /// One named model and its shared bake output.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BakedSceneModel {
+pub struct BakedSceneModel<T = BakedModel> {
     /// Stable model name used for asset labels.
     pub name: String,
     /// Owned voxel grid retained for runtime querying and remeshing adapters.
     pub grid: VoxelGrid,
     /// Surface, volume, and optical bake output.
-    pub baked: BakedModel,
+    pub baked: T,
 }
 
 /// A complete parsed and baked voxel scene independent of any output adapter.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BakedScene {
+pub struct BakedScene<T = BakedModel> {
     /// Analyzed material palette shared by every model.
     pub palette: BakedPalette,
     /// Baked model resources referenced by scene nodes.
-    pub models: Vec<BakedSceneModel>,
+    pub models: Vec<BakedSceneModel<T>>,
     /// Owned scene graph including animation tracks.
     pub nodes: Vec<BakedSceneGraphNode>,
     /// Root node index.
@@ -109,6 +109,17 @@ pub fn bake_scene(
     data: &DotVoxData,
     settings: &VoxBakeSettings,
 ) -> Result<BakedScene, SceneBakeError> {
+    bake_scene_with(data, settings, |grid, palette| {
+        bake_model(grid, palette, settings)
+    })
+}
+
+/// Bake the scene graph and apply an adapter-specific bake to each model grid.
+pub fn bake_scene_with<T>(
+    data: &DotVoxData,
+    settings: &VoxBakeSettings,
+    mut bake: impl FnMut(&VoxelGrid, &BakedPalette) -> Result<T, BakeError>,
+) -> Result<BakedScene<T>, SceneBakeError> {
     if data.scenes.is_empty() {
         return Err(SceneBakeError::MissingScene);
     }
@@ -125,8 +136,8 @@ pub fn bake_scene(
         .enumerate()
         .map(|(index, model)| {
             let grid = VoxelGrid::from_vox_model(model, settings.mesh_outer_faces);
-            let baked = bake_model(&grid, &palette, settings)
-                .map_err(|source| SceneBakeError::Model { index, source })?;
+            let baked =
+                bake(&grid, &palette).map_err(|source| SceneBakeError::Model { index, source })?;
             Ok(BakedSceneModel {
                 name: names[index]
                     .clone()

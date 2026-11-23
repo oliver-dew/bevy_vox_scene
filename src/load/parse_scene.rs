@@ -19,8 +19,8 @@ use bevy::{
 use vox_bake::{BakedLayer, BakedSceneGraphNode, BakedTransformFrame};
 
 use crate::{
-    VoxelCloudSource, VoxelLayer, VoxelModelInstance, VoxelModelSource, VoxelPaletteSource,
-    load::LoadedVoxelModel, model::VoxelMeshAssetUsage,
+    StaticVoxelChunks, VoxelCloudSource, VoxelLayer, VoxelModelInstance, VoxelModelSource,
+    VoxelPaletteSource, load::LoadedVoxelModel, model::VoxelMeshAssetUsage,
 };
 
 use flipbook::{FlipbookFrame, FlipbookPlayer};
@@ -359,15 +359,32 @@ fn attach_model(
             context.get_label_handle(format!("{}@model", model.name())),
         ));
     }
-    if model.has_mesh {
-        let mesh: Handle<Mesh> = context.get_label_handle(format!("{}@mesh", model.name()));
+    if model.chunked {
+        entity.insert(StaticVoxelChunks);
+    }
+    for surface in &model.meshes {
+        let mesh: Handle<Mesh> = context.get_label_handle(surface.mesh_label.clone());
         let material: Handle<StandardMaterial> =
-            context.get_label_handle(format!("{}@material", model.name()));
-        entity.insert((
+            context.get_label_handle(surface.material_label.clone());
+        let render = (
             Mesh3d(mesh),
             MeshMaterial3d(material),
             VoxelMeshAssetUsage(model.mesh_asset_usage),
-        ));
+        );
+        if model.chunked {
+            entity.with_children(|children| {
+                let mut child = children.spawn((
+                    render,
+                    Transform::from_translation(surface.translation.into()),
+                    Visibility::Inherited,
+                ));
+                if let Some(bounds) = surface.bounds {
+                    child.insert(bounds);
+                }
+            });
+        } else {
+            entity.insert(render);
+        }
     }
     if model.has_cloud {
         let cloud_image: Handle<Image> =

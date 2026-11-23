@@ -14,6 +14,9 @@ pub enum ModifyVoxelError {
     /// The entity is not a retained voxel model instance.
     #[error("entity is not a retained voxel model instance")]
     InvalidInstance,
+    /// Static render chunks do not support runtime voxel edits.
+    #[error("cannot modify a statically chunked voxel model")]
+    StaticChunks,
     /// The retained model asset is no longer available.
     #[error("retained voxel model asset is unavailable")]
     ModelUnavailable,
@@ -58,6 +61,8 @@ impl VoxelModelAssets<'_, '_> {
     /// shared source changes every instance that references those same asset handles.
     ///
     /// The smaller the `region` is, the more performant the operation will be.
+    /// Editable chunk scenes accept the model root and publish their updated
+    /// render children in Bevy's PostUpdate schedule.
     pub fn modify<F>(
         &mut self,
         entity: Entity,
@@ -71,8 +76,14 @@ impl VoxelModelAssets<'_, '_> {
             .instances
             .get(entity)
             .map_err(|_| ModifyVoxelError::InvalidInstance)?;
+        if instance.static_chunks.is_some() {
+            return Err(ModifyVoxelError::StaticChunks);
+        }
         let model_handle = instance.model.0.clone();
         let palette_handle = instance.palette.0.clone();
+        if instance.editable_chunks.is_some() {
+            return self.modify_editable_chunks(model_handle, palette_handle, region, modify);
+        }
         let mesh_handle = instance.mesh.map(|mesh| mesh.0.clone());
         let material_handle = instance.material.map(|material| material.0.clone());
         let cloud_handle = instance.cloud.map(|cloud| cloud.0.clone());
@@ -182,7 +193,7 @@ pub enum VoxelRegionMode {
 }
 
 impl VoxelRegionMode {
-    fn clamped(&self, model_size: IVec3) -> VoxelRegion {
+    pub(super) fn clamped(&self, model_size: IVec3) -> VoxelRegion {
         match self {
             VoxelRegionMode::All => VoxelRegion {
                 origin: IVec3::ZERO,

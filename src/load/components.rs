@@ -14,6 +14,11 @@ use crate::{VoxelModel, VoxelPalette};
 #[require(Transform, Visibility)]
 pub struct VoxelModelInstance;
 
+/// Marks a static voxel instance whose render meshes are attached to child entities.
+#[derive(Component, Clone, Reflect)]
+#[reflect(Component)]
+pub struct StaticVoxelChunks;
+
 /// The retained voxel model from which an instance was baked.
 ///
 /// This component is absent when source voxel data was discarded after baking.

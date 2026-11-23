@@ -1,4 +1,4 @@
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, num::NonZeroU32, sync::OnceLock};
 
 use crate::bevel::{QuadMapping, append_beveled};
 use crate::{
@@ -6,7 +6,7 @@ use crate::{
     TextureMipPolicy, VoxBakeSettings, VoxelGrid, VoxelMesher, VoxelTextureMode,
     ambient_occlusion_quad_uvs, ambient_occlusion_stencil, bake_quad_geometry, classify_voxels,
     pack_atlas_rectangles, packed_quad_uvs, paint_ambient_occlusion_island, paint_palette_island,
-    palette_quad_uvs, sanitized_ambient_occlusion_intensity,
+    palette_quad_uvs,
 };
 
 /// Fully baked surface, volume, and optical data for one voxel model.
@@ -64,7 +64,17 @@ pub fn bake_model(
     };
     let surface = classified
         .has_surface
-        .then(|| bake_surface(grid, &classified.voxels, settings))
+        .then(|| {
+            let quads = crate::greedy_mesh_quads(&classified.voxels, grid.dimensions);
+            bake_surface(
+                grid.dimensions,
+                &classified.voxels,
+                settings,
+                quads,
+                mesh_position_offset(grid, settings),
+                grid.padding >= 2,
+            )
+        })
         .transpose()?;
     Ok(BakedModel {
         surface,
@@ -74,31 +84,223 @@ pub fn bake_model(
     })
 }
 
-fn bake_surface(
+/// Greedy mesh chunks positioned in the original model's local space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BakedModelChunks {
+    /// Chunk translations and their non-empty surface meshes.
+    pub surfaces: Vec<([f32; 3], BakedMeshAtlas)>,
+    /// Cloud-density volume at the original model size.
+    pub volume: Option<BakedVolume>,
+    /// Mean index of refraction across the original model.
+    pub average_ior: Option<f32>,
+}
+
+/// Bake greedy chunks using neighbouring voxels for face visibility and AO.
+///
+/// Returns `None` when the settings require bevels.
+pub fn bake_model_chunks(
     grid: &VoxelGrid,
+    palette: &BakedPalette,
+    settings: &VoxBakeSettings,
+    chunk_size: NonZeroU32,
+) -> Result<Option<BakedModelChunks>, BakeError> {
+    if settings.mesher != VoxelMesher::Greedy {
+        return Ok(None);
+    }
+
+    let classified = classify_voxels(
+        &grid.voxels,
+        settings.texture_mode,
+        &palette.indices_of_refraction,
+        &palette.density_for_voxel,
+    );
+    let volume = classified
+        .has_cloud
+        .then(|| extract_volume(grid, &palette.density_for_voxel))
+        .flatten();
+    let mut surfaces = Vec::new();
+    let edge = chunk_size.get();
+    let [nx, ny, nz] = grid.model_dimensions.map(|axis| axis.div_ceil(edge));
+    if classified.has_surface {
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let key = [x, y, z];
+                    if let Some(surface) =
+                        bake_chunk(grid, settings, chunk_size, key, |origin, dimensions| {
+                            copy_chunk(grid, &classified.voxels, origin, dimensions)
+                        })?
+                    {
+                        surfaces.push(surface);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Some(BakedModelChunks {
+        surfaces,
+        volume,
+        average_ior: classified.average_ior,
+    }))
+}
+
+/// Remesh one palette-mode greedy chunk, reading its one-voxel visibility halo.
+///
+/// The key is a chunk index in model space, so its voxel origin is the key
+/// multiplied by the chunk size. Empty and out-of-bounds chunks return `None`.
+///
+/// # Panics
+///
+/// The settings must use palette textures and greedy meshing.
+pub fn bake_palette_chunk(
+    grid: &VoxelGrid,
+    palette: &BakedPalette,
+    settings: &VoxBakeSettings,
+    chunk_size: NonZeroU32,
+    key: [u32; 3],
+) -> Option<([f32; 3], BakedMeshAtlas)> {
+    assert_eq!(settings.texture_mode, VoxelTextureMode::Palette);
+    bake_greedy_chunk(grid, palette, settings, chunk_size, key)
+        .expect("palette meshes do not require atlas packing")
+}
+
+/// Bake one greedy chunk and its atlases, sampling neighbouring voxels for visibility and AO.
+///
+/// The key is a chunk index in model space. Empty and out-of-bounds chunks return `None`.
+///
+/// # Panics
+///
+/// The settings must use greedy meshing.
+pub fn bake_greedy_chunk(
+    grid: &VoxelGrid,
+    palette: &BakedPalette,
+    settings: &VoxBakeSettings,
+    chunk_size: NonZeroU32,
+    key: [u32; 3],
+) -> Result<Option<([f32; 3], BakedMeshAtlas)>, BakeError> {
+    assert_eq!(settings.mesher, VoxelMesher::Greedy);
+    bake_chunk(grid, settings, chunk_size, key, |origin, dimensions| {
+        let voxels = copy_chunk(grid, &grid.voxels, origin, dimensions);
+        classify_voxels(
+            &voxels,
+            settings.texture_mode,
+            &palette.indices_of_refraction,
+            &palette.density_for_voxel,
+        )
+        .voxels
+    })
+}
+
+fn copy_chunk<T: Copy>(
+    grid: &VoxelGrid,
+    source: &[T],
+    origin: [u32; 3],
+    dimensions: [u32; 3],
+) -> Vec<T> {
+    let mut voxels = Vec::with_capacity(dimensions.iter().product::<u32>() as usize);
+    for z in 0..dimensions[2] {
+        for y in 0..dimensions[1] {
+            let index = grid.linearize([origin[0], origin[1] + y, origin[2] + z]);
+            voxels.extend_from_slice(&source[index..index + dimensions[0] as usize]);
+        }
+    }
+    voxels
+}
+
+fn bake_chunk(
+    grid: &VoxelGrid,
+    settings: &VoxBakeSettings,
+    chunk_size: NonZeroU32,
+    key: [u32; 3],
+    read_voxels: impl FnOnce([u32; 3], [u32; 3]) -> Vec<crate::VisibleVoxel>,
+) -> Result<Option<([f32; 3], BakedMeshAtlas)>, BakeError> {
+    let edge = chunk_size.get();
+    let padding = grid.padding / 2;
+    let start = key.map(|axis| axis.saturating_mul(edge).saturating_add(padding));
+    // The full greedy mesher skips one storage cell around the model.
+    let first = start.map(|axis| axis.max(1));
+    let size: [u32; 3] = std::array::from_fn(|axis| {
+        start[axis]
+            .saturating_add(edge)
+            .min(grid.dimensions[axis].saturating_sub(1))
+            .saturating_sub(first[axis])
+    });
+    if size.contains(&0) {
+        return Ok(None);
+    }
+    // The AO stencil can reach depth voxels beyond any side of the owned cells.
+    // Clip the copied halo at the grid edge, where AO already treats samples as empty.
+    let halo = settings
+        .texture_mode
+        .baked_ambient_occlusion()
+        .map_or(1, |ao| ao.depth as u32);
+    let origin = first.map(|axis| axis.saturating_sub(halo));
+    let dimensions = std::array::from_fn(|axis| {
+        (first[axis] + size[axis])
+            .saturating_add(halo)
+            .min(grid.dimensions[axis])
+            - origin[axis]
+    });
+    let local_first: [u32; 3] = std::array::from_fn(|axis| first[axis] - origin[axis]);
+    let voxels = read_voxels(origin, dimensions);
+    let quads = crate::mesh::greedy_mesh_quads_in_extent(
+        &voxels,
+        dimensions,
+        local_first.map(|axis| axis - 1),
+        std::array::from_fn(|axis| local_first[axis] + size[axis]),
+    );
+    if quads.is_empty() {
+        return Ok(None);
+    }
+    let atlas = bake_surface(
+        dimensions,
+        &voxels,
+        settings,
+        quads,
+        local_first.map(|axis| axis as f32 * settings.voxel_size),
+        false,
+    )?;
+    let model_offset = settings.mesh_offset.to_array();
+    let translation = std::array::from_fn(|axis| {
+        ((first[axis] - padding) as f32 - grid.model_dimensions[axis] as f32 * model_offset[axis])
+            * settings.voxel_size
+    });
+    Ok(Some((translation, atlas)))
+}
+
+fn mesh_position_offset(grid: &VoxelGrid, settings: &VoxBakeSettings) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        grid.model_dimensions[axis] as f32
+            * settings.voxel_size
+            * settings.mesh_offset.to_array()[axis]
+            + (grid.padding / 2) as f32 * settings.voxel_size
+    })
+}
+
+fn bake_surface(
+    dimensions: [u32; 3],
     voxels: &[crate::VisibleVoxel],
     settings: &VoxBakeSettings,
+    quads: Vec<BakedQuad>,
+    position_offset: [f32; 3],
+    padded: bool,
 ) -> Result<BakedMeshAtlas, BakeError> {
-    let quads = crate::greedy_mesh_quads(voxels, grid.dimensions);
-    let (pack_settings, requested_ao) = match settings.texture_mode {
+    let ao_settings = settings.texture_mode.baked_ambient_occlusion();
+    let pack_settings = match settings.texture_mode {
         VoxelTextureMode::Packed(mut pack) => {
-            let requested_ao = pack.ambient_occlusion.and_then(|ao| {
-                let intensity = sanitized_ambient_occlusion_intensity(ao.intensity);
-                (ao.depth > 0 && intensity > 0.0).then_some((ao.depth.min(8), intensity))
-            });
             if pack.mip_policy.max_lod() > 0 {
                 let mip_alignment = pack.mip_policy.alignment();
                 pack.padding = pack.padding.max(mip_alignment);
                 pack.alignment = common_alignment(pack.alignment, mip_alignment);
             }
-            if requested_ao.is_some() {
+            if ao_settings.is_some() {
                 pack.padding = pack.padding.max(1);
             }
-            (Some(pack), requested_ao)
+            Some(pack)
         }
-        VoxelTextureMode::Palette => (None, None),
+        VoxelTextureMode::Palette => None,
     };
-    let ao_settings = pack_settings.and(requested_ao);
     let material_layout = match pack_settings {
         Some(pack) => pack_atlas_rectangles(
             &quads
@@ -117,7 +319,7 @@ fn bake_surface(
             rectangles: vec![crate::AtlasRect { x: 0, y: 0 }; quads.len()],
         },
     };
-    let ao_layout = if let Some((_, _)) = ao_settings {
+    let ao_layout = if ao_settings.is_some() {
         let pack = pack_settings.expect("AO is available only for packed textures");
         Some(
             pack_atlas_rectangles(
@@ -156,19 +358,14 @@ fn bake_surface(
         format: BakedPixelFormat::R8Linear,
         pixels: vec![u8::MAX; (layout.width * layout.height) as usize],
     });
-    let position_offset = std::array::from_fn(|axis| {
-        grid.model_dimensions[axis] as f32
-            * settings.voxel_size
-            * settings.mesh_offset.to_array()[axis]
-            + (grid.padding / 2) as f32 * settings.voxel_size
-    });
-    let ao_stencils = ao_settings.map(|(depth, _)| {
-        (0..6)
-            .map(|face| ambient_occlusion_stencil(face, depth))
-            .collect::<Vec<_>>()
+    type Stencils = [Vec<crate::ambient_occlusion::AmbientOcclusionSample>; 6];
+    static AO_STENCILS: [OnceLock<Stencils>; 8] = [const { OnceLock::new() }; 8];
+    let ao_stencils = ao_settings.map(|ao| {
+        AO_STENCILS[ao.depth - 1]
+            .get_or_init(|| std::array::from_fn(|face| ambient_occlusion_stencil(face, ao.depth)))
     });
 
-    let beveled = settings.mesher == VoxelMesher::Beveled && grid.padding >= 2;
+    let beveled = settings.mesher == VoxelMesher::Beveled && padded;
     let mut mappings = Vec::with_capacity(if beveled { quads.len() } else { 0 });
     for (index, quad) in quads.iter().enumerate() {
         if !beveled {
@@ -190,11 +387,11 @@ fn bake_surface(
                 rect,
                 quad,
                 voxels,
-                grid.dimensions,
+                dimensions,
                 pack.padding,
                 &mut used,
             );
-            if let (Some(layout), Some(image), Some(uvs), Some(stencils), Some((_, intensity))) = (
+            if let (Some(layout), Some(image), Some(uvs), Some(stencils), Some(ao)) = (
                 ao_layout.as_ref(),
                 ao_image.as_mut(),
                 mesh.uv1.as_mut(),
@@ -218,14 +415,14 @@ fn bake_surface(
                     ao_rect,
                     quad,
                     voxels,
-                    grid.dimensions,
+                    dimensions,
                     pack.padding,
                     &stencils[quad.face_index],
-                    intensity,
+                    ao.intensity,
                 );
             }
         } else {
-            let palette_index = voxels[grid.linearize(quad.minimum)].index;
+            let palette_index = voxels[crate::linearize(quad.minimum, dimensions)].index;
             used[palette_index as usize] = true;
             material_uvs = palette_quad_uvs(palette_index);
         }
@@ -245,7 +442,7 @@ fn bake_surface(
             &quads,
             &mappings,
             voxels,
-            grid.dimensions,
+            dimensions,
             settings.voxel_size,
             position_offset,
         );
@@ -306,6 +503,168 @@ fn common_alignment(left: u32, right: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::{BakedMaterial, RawVoxel};
+
+    #[test]
+    fn chunked_ao_matches_model_bake_across_wide_halos() {
+        fn samples(
+            meshes: impl IntoIterator<Item = ([f32; 3], BakedMeshAtlas)>,
+        ) -> Vec<([i32; 3], [i32; 3], u8)> {
+            let mut result = Vec::new();
+            for (translation, atlas) in meshes {
+                let image = atlas.ambient_occlusion.unwrap();
+                for ((position, normal), uv) in atlas
+                    .mesh
+                    .positions
+                    .iter()
+                    .zip(&atlas.mesh.normals)
+                    .zip(atlas.mesh.uv1.unwrap())
+                {
+                    let position = std::array::from_fn(|axis| {
+                        (position[axis] + translation[axis]).round() as i32
+                    });
+                    let x = (uv[0] * image.width as f32) as u32;
+                    let y = (uv[1] * image.height as f32) as u32;
+                    result.push((
+                        position,
+                        normal.map(|axis| axis as i32),
+                        image.pixels[(x + y * image.width) as usize],
+                    ));
+                }
+            }
+            result.sort_unstable();
+            result
+        }
+
+        let palette = BakedPalette::new(vec![BakedMaterial::default()], true);
+        for mesh_outer_faces in [true, false] {
+            let mut grid = VoxelGrid::empty([8, 6, 6], mesh_outer_faces);
+            let pad = grid.padding / 2;
+            // Isolated faces retain the same corner layout regardless of chunk size.
+            for point in [[1, 1, 1], [4, 1, 1], [3, 3, 3]] {
+                let index = grid.linearize(point.map(|axis| axis + pad));
+                grid.voxels[index] = RawVoxel(0);
+            }
+            let settings = VoxBakeSettings {
+                mesh_outer_faces,
+                texture_mode: VoxelTextureMode::Packed(crate::TexturePackSettings {
+                    ambient_occlusion: Some(crate::AmbientOcclusionSettings {
+                        depth: 3,
+                        intensity: 1.0,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let whole = bake_model(&grid, &palette, &settings)
+                .unwrap()
+                .surface
+                .unwrap();
+            let expected = samples([([0.0; 3], whole)]);
+            assert!(expected.iter().any(|&(_, _, ao)| ao < 255));
+            for edge in [1, 2, 3, 8] {
+                let edge = NonZeroU32::new(edge).unwrap();
+                let chunked = bake_model_chunks(&grid, &palette, &settings, edge)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(samples(chunked.surfaces), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_palette_mesh_matches_whole_model_faces() {
+        fn unit_faces(
+            meshes: impl IntoIterator<Item = ([f32; 3], BakedMeshAtlas)>,
+        ) -> Vec<([i32; 3], [i32; 3], u8)> {
+            let mut faces = Vec::new();
+            for (translation, atlas) in meshes {
+                let mesh = atlas.mesh;
+                for (quad, vertices) in mesh.positions.chunks_exact(4).enumerate() {
+                    let normal = mesh.normals[quad * 4].map(|value| value as i32);
+                    let axis = normal.iter().position(|&value| value != 0).unwrap();
+                    let min: [i32; 3] = std::array::from_fn(|axis| {
+                        (vertices.iter().map(|p| p[axis]).reduce(f32::min).unwrap()
+                            + translation[axis])
+                            .round() as i32
+                    });
+                    let max: [i32; 3] = std::array::from_fn(|i| {
+                        if i == axis {
+                            min[i] + 1
+                        } else {
+                            (vertices.iter().map(|p| p[i]).reduce(f32::max).unwrap()
+                                + translation[i])
+                                .round() as i32
+                        }
+                    });
+                    let [u, v] = mesh.uv0[quad * 4].map(|uv| (uv * 16.0) as u8);
+                    for z in min[2]..max[2] {
+                        for y in min[1]..max[1] {
+                            for x in min[0]..max[0] {
+                                faces.push(([x, y, z], normal, u + v * 16));
+                            }
+                        }
+                    }
+                }
+            }
+            faces.sort_unstable();
+            faces
+        }
+
+        let palette = BakedPalette::new(
+            vec![
+                BakedMaterial::default(),
+                BakedMaterial {
+                    translucency: 1.0,
+                    refraction_index: 1.5,
+                    ..Default::default()
+                },
+                BakedMaterial {
+                    density: 1.0,
+                    ..Default::default()
+                },
+            ],
+            true,
+        );
+        for mesh_outer_faces in [true, false] {
+            let settings = VoxBakeSettings {
+                mesh_outer_faces,
+                mesh_offset: crate::UnitOffset::CENTER_BASE,
+                voxel_size: 1.0,
+                mesher: VoxelMesher::Greedy,
+                texture_mode: VoxelTextureMode::Palette,
+                ..Default::default()
+            };
+            let mut grid = VoxelGrid::empty([6, 5, 4], mesh_outer_faces);
+            let pad = grid.padding / 2;
+            for z in 0..4 {
+                for y in 0..5 {
+                    for x in 0..6 {
+                        let index = grid.linearize([x + pad, y + pad, z + pad]);
+                        grid.voxels[index] = match (x, y, z) {
+                            (1 | 2, 1, 1) => RawVoxel(1),
+                            (3, 2, 2) => RawVoxel(2),
+                            _ => RawVoxel(0),
+                        };
+                    }
+                }
+            }
+            let whole = bake_model(&grid, &palette, &settings).unwrap();
+            let expected = unit_faces([([0.0; 3], whole.surface.unwrap())]);
+            for edge in [1, 2, 3, 16] {
+                let chunked =
+                    bake_model_chunks(&grid, &palette, &settings, NonZeroU32::new(edge).unwrap())
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(
+                    unit_faces(chunked.surfaces),
+                    expected,
+                    "outer faces {mesh_outer_faces}, edge {edge}"
+                );
+                assert_eq!(chunked.average_ior, whole.average_ior);
+                assert_eq!(chunked.volume, whole.volume);
+            }
+        }
+    }
 
     #[test]
     fn half_voxel_bevel_meets_at_face_centers_on_a_single_voxel() {

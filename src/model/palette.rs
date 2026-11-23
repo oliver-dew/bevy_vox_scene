@@ -218,6 +218,23 @@ impl VoxelPalette {
         )
     }
 
+    #[cfg(all(feature = "generate_voxels", feature = "modify_voxels"))]
+    pub(super) fn create_editable_palette_material(
+        &self,
+        get_handle: impl FnMut(&str, Image) -> Handle<Image>,
+    ) -> StandardMaterial {
+        let indices: Vec<_> = (0..=u8::MAX).collect();
+        self._create_material(
+            16,
+            16,
+            &indices,
+            &indices[..255],
+            None,
+            TextureMipPolicy::Disabled,
+            get_handle,
+        )
+    }
+
     fn _create_material(
         &self,
         width: u32,

@@ -75,8 +75,8 @@ pub use flipbook::{FlipbookFrame, FlipbookPlayer, FlipbookRepeatMode};
 #[doc(inline)]
 use load::VoxSceneLoader;
 pub use load::{
-    VoxLoaderSettings, VoxelCloudSource, VoxelLayer, VoxelModelInstance, VoxelModelSource,
-    VoxelPaletteSource,
+    StaticVoxelChunks, VoxLoaderSettings, VoxelCloudSource, VoxelLayer, VoxelModelInstance,
+    VoxelModelSource, VoxelPaletteSource,
 };
 #[cfg(any(feature = "generate_voxels", feature = "modify_voxels"))]
 pub use model::VoxelModelAssets;
@@ -118,6 +118,8 @@ impl Plugin for VoxScenePlugin {
             .init_asset::<VoxelPalette>()
             .register_type::<VoxelLayer>()
             .register_type::<VoxelModelInstance>()
+            .register_type::<StaticVoxelChunks>()
+            .register_type::<bevy::camera::primitives::Aabb>()
             .register_type::<VoxelModelSource>()
             .register_type::<VoxelPaletteSource>()
             .register_type::<VoxelCloudSource>()
@@ -126,5 +128,7 @@ impl Plugin for VoxScenePlugin {
                 global_settings: self.global_settings.clone(),
             })
             .add_observer(observers::on_voxel_scene_ready);
+        #[cfg(feature = "modify_voxels")]
+        model::editable_chunks::install(app);
     }
 }

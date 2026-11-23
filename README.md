@@ -99,6 +99,53 @@ cargo run --example <example name>
 - If you want glass voxels to refract other objects in the scene, enable specular transmission on your camera3d. See the [`transmission-scene` example](/examples/transmission-scene.rs).
 - If you want to render cloud voxels as volumetric fog, add `VolumetricFog` to your camera, and `VolumetricLight` to your lights. `bevy-vox-scene` will convert cloud voxels into density textures and insert them into your scene as `FogVolume`s. See the [`cloud-scene` example](/examples/cloud-scene.rs).
 
+### Static render chunks
+
+For large models that are often only partly in view, opt in with
+`VoxLoaderSettings::chunk_size` or `VoxelSceneSettings::chunk_size` when calling
+`VoxelSceneAssets::create_scene`. For example, set
+`chunk_size: std::num::NonZeroU32::new(32)` for chunks up to 32 voxels per axis.
+
+Each non-empty surface chunk is a separate mesh child, so Bevy can cull it
+independently. The model root has the `StaticVoxelChunks` marker. Picking or
+collider code that needs mesh data should use the children and enable
+`retain_mesh_data`. With `retain_voxel_data`, the root still supports voxel
+queries and export. Static chunk instances reject runtime voxel edits.
+
+Chunking supports greedy meshes in palette or packed texture mode, including
+packed baked ambient occlusion. Beveled meshes use the single-mesh path.
+The additional mesh entities and chunk boundaries can increase draw and quad
+counts, so leave chunking disabled for small props or models that are usually
+fully in view.
+
+### Editable render chunks
+
+For generated models using greedy meshing in Palette or Packed mode, call
+`VoxelSceneAssets::create_editable_chunked_scene` with a nonzero chunk edge.
+The scene retains the voxel grid. `VoxelModelAssets::modify` applies edits and
+rebakes dirty chunks on the CPU, including neighbouring chunks affected at a
+seam. Bevy updates the render children in `PostUpdate`. The
+[`picking` example](/examples/picking.rs) defaults to 16-voxel chunks and paints and
+erases against a snapshot of the surface taken at the start of each stroke.
+
+Run `cargo run --release --example picking -- --chunk-size 32` to compare
+chunk sizes. Each released gesture logs the surface chunk count and the mean,
+p95, and maximum brush update times and frame intervals. Brush times include
+synchronous CPU remeshing. Frame intervals also reflect rendering and frame
+pacing. Compare repeated paint and erase strokes from the same starting view,
+with the same AO settings and VSync setting.
+
+Packed chunks rebuild their own atlas and material alongside their mesh.
+Set `TexturePackSettings::ambient_occlusion` to enable baked AO. Edits that
+change occupancy also rebuild chunks within sampling range, including across
+diagonal seams. If a new material or AO atlas exceeds the configured size
+limit, the edit is rolled back.
+
+Editable palettes can include glass and cloud materials. Chunks with visible
+glass use the model-wide average IOR. Palette-mode chunks share materials. Cloud
+edits update a separate model-wide density texture. Mixed per-voxel
+transmission uses the `pbr_transmission_textures` feature, enabled by default.
+
 ## Bevy and Magica Voxel compatibility
 
 | Bevy version | Magica Voxel version                | `bevy-vox-scene` version | 

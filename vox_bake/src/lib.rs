@@ -22,7 +22,10 @@ pub use atlas::{
     AtlasRect, PackedAtlas, ambient_occlusion_quad_uvs, pack_atlas_rectangles, packed_quad_uvs,
     palette_quad_uvs,
 };
-pub use bake::{BakeError, BakedModel, bake_model};
+pub use bake::{
+    BakeError, BakedModel, BakedModelChunks, bake_greedy_chunk, bake_model, bake_model_chunks,
+    bake_palette_chunk,
+};
 #[cfg(feature = "gltf")]
 pub use gltf_export::{
     ExportError, ExportStatistics, ExportWarning, ExportedGlb, export_animation_to_glb,
@@ -35,7 +38,7 @@ pub use output::{BakedImage, BakedMesh, BakedMeshAtlas, BakedPixelFormat, BakedV
 pub use paint::paint_palette_island;
 pub use scene::{
     BakedLayer, BakedScene, BakedSceneGraphNode, BakedSceneModel, BakedSceneNode,
-    BakedTransformFrame, SceneBakeError, bake_scene, baked_scene_frame_count,
+    BakedTransformFrame, SceneBakeError, bake_scene, bake_scene_with, baked_scene_frame_count,
     evaluate_baked_scene_frame, frame_transform, model_names,
 };
 pub use settings::{

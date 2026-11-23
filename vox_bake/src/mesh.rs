@@ -51,21 +51,31 @@ pub fn bake_quad_geometry(
 
 /// Greedily merge visible voxel faces into rectangular quads.
 pub fn greedy_mesh_quads(voxels: &[VisibleVoxel], dimensions: [u32; 3]) -> Vec<BakedQuad> {
+    if dimensions.contains(&0) {
+        assert!(voxels.is_empty(), "voxel count must match grid dimensions");
+        return Vec::new();
+    }
+    greedy_mesh_quads_in_extent(voxels, dimensions, [0; 3], dimensions.map(|axis| axis - 1))
+}
+
+pub(crate) fn greedy_mesh_quads_in_extent(
+    voxels: &[VisibleVoxel],
+    dimensions: [u32; 3],
+    min: [u32; 3],
+    max: [u32; 3],
+) -> Vec<BakedQuad> {
     let shape = RuntimeShape::<u32, 3>::new(dimensions);
     assert_eq!(
         voxels.len(),
         shape.size() as usize,
         "voxel count must match grid dimensions"
     );
-    if dimensions.contains(&0) {
-        return Vec::new();
-    }
     let mut buffer = GreedyQuadsBuffer::new(voxels.len());
     greedy_quads(
         voxels,
         &shape,
-        [0; 3],
-        dimensions.map(|dimension| dimension - 1),
+        min,
+        max,
         &RIGHT_HANDED_Y_UP_CONFIG.faces,
         &mut buffer,
     );

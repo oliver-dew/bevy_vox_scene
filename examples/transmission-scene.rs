@@ -21,15 +21,13 @@ fn main() {
                 global_settings: Some(VoxLoaderSettings {
                     voxel_size: 0.05,
                     mesher: VoxelMesher::Beveled,
-                    texture_mode: VoxelTextureMode::Packed(
-                        TexturePackSettings {
-                            ambient_occlusion: Some(AmbientOcclusionSettings {
-                                depth: 3,
-                                intensity: 1.0
-                            }),
-                            ..default()
-                        }
-                    ),
+                    texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
+                        ambient_occlusion: Some(AmbientOcclusionSettings {
+                            depth: 3,
+                            intensity: 1.0,
+                        }),
+                        ..default()
+                    }),
                     ..default()
                 }),
             },

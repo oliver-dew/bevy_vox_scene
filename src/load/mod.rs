@@ -1,9 +1,12 @@
 mod components;
 mod parse_scene;
 
+use std::num::NonZeroU32;
+
 use anyhow::anyhow;
 use bevy::{
     asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader},
+    camera::primitives::{Aabb, MeshAabb},
     ecs::error::BevyError,
     log::info,
     platform::collections::HashSet,
@@ -12,7 +15,8 @@ use bevy::{
 };
 
 pub use components::{
-    VoxelCloudSource, VoxelLayer, VoxelModelInstance, VoxelModelSource, VoxelPaletteSource,
+    StaticVoxelChunks, VoxelCloudSource, VoxelLayer, VoxelModelInstance, VoxelModelSource,
+    VoxelPaletteSource,
 };
 use parse_scene::parse_scene_graph;
 use serde::{Deserialize, Serialize};
@@ -26,8 +30,16 @@ pub(super) struct LoadedVoxelModel {
     model: VoxelModel,
     retain_voxel_data: bool,
     mesh_asset_usage: RenderAssetUsages,
-    has_mesh: bool,
+    chunked: bool,
+    meshes: Vec<LoadedVoxelMesh>,
     has_cloud: bool,
+}
+
+struct LoadedVoxelMesh {
+    translation: [f32; 3],
+    mesh_label: String,
+    material_label: String,
+    bounds: Option<Aabb>,
 }
 
 impl LoadedVoxelModel {
@@ -74,6 +86,9 @@ pub struct VoxLoaderSettings {
     /// collider generation. Defaults to false.
     #[serde(default)]
     pub retain_mesh_data: bool,
+    /// Edge length in voxels for static render chunks. Greedy meshes support this.
+    #[serde(default)]
+    pub chunk_size: Option<NonZeroU32>,
     /// Surface geometry style.
     #[serde(default)]
     pub mesher: VoxelMesher,
@@ -96,6 +111,7 @@ impl Default for VoxLoaderSettings {
             diffuse_roughness: bake.diffuse_roughness,
             retain_voxel_data: false,
             retain_mesh_data: false,
+            chunk_size: None,
             mesher: bake.mesher,
             texture_mode: bake.texture_mode,
         }
@@ -170,8 +186,16 @@ impl VoxSceneLoader {
         info!("Loading {}", load_context.path());
         let settings = self.global_settings.clone().unwrap_or(settings.clone());
 
-        let baked_scene = vox_bake::bake_scene(&file, &VoxBakeSettings::from(&settings))
-            .map_err(|error| VoxLoaderError::InvalidAsset(anyhow!(error)))?;
+        let bake_settings = VoxBakeSettings::from(&settings);
+        let baked_scene = vox_bake::bake_scene_with(&file, &bake_settings, |grid, palette| {
+            crate::model::mesh::bake_render_model(
+                grid,
+                palette,
+                &bake_settings,
+                settings.chunk_size,
+            )
+        })
+        .map_err(|error| VoxLoaderError::InvalidAsset(anyhow!(error)))?;
         let palette = VoxelPalette::from_baked(baked_scene.palette.clone());
         let mut subassets: HashSet<String> = HashSet::default();
 
@@ -185,22 +209,45 @@ impl VoxSceneLoader {
                 let model =
                     VoxelModel::from_grid(scene_model.grid, VoxBakeSettings::from(&settings));
                 let baked = scene_model.baked;
-                let has_mesh = baked.surface.is_some();
                 let has_cloud = baked.volume.is_some();
-                baked.surface.map(|atlas| {
-                    let mut material = palette.create_atlas_material(&atlas, |label, image| {
-                        load_context.add_labeled_asset(format!("{}@{}", name, label), image)
-                    });
-                    crate::model::configure_material(&mut material, baked.average_ior, &model);
-                    load_context.add_labeled_asset(
-                        format!("{}@mesh", name),
-                        crate::model::mesh::to_bevy_mesh(
-                            atlas.mesh,
-                            mesh_asset_usage(settings.retain_mesh_data),
-                        ),
+                let mut meshes = Vec::with_capacity(baked.meshes.len());
+                for (index, (translation, atlas)) in baked.meshes.into_iter().enumerate() {
+                    let label = if baked.chunked {
+                        format!("{name}@chunk-{index}")
+                    } else {
+                        name.clone()
+                    };
+                    let mesh_label = format!("{label}@mesh");
+                    let material_label = if baked.share_material {
+                        format!("{name}@material")
+                    } else {
+                        format!("{label}@material")
+                    };
+                    if index == 0 || !baked.share_material {
+                        let material_prefix = if baked.share_material { &name } else { &label };
+                        let mut material =
+                            palette.create_atlas_material(&atlas, |image_label, image| {
+                                load_context.add_labeled_asset(
+                                    format!("{material_prefix}@{image_label}"),
+                                    image,
+                                )
+                            });
+                        crate::model::configure_material(&mut material, baked.average_ior, &model);
+                        load_context.add_labeled_asset(material_label.clone(), material);
+                    }
+                    let mesh = crate::model::mesh::to_bevy_mesh(
+                        atlas.mesh,
+                        mesh_asset_usage(settings.retain_mesh_data),
                     );
-                    load_context.add_labeled_asset(format!("{}@material", name), material)
-                });
+                    let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
+                    load_context.add_labeled_asset(mesh_label.clone(), mesh);
+                    meshes.push(LoadedVoxelMesh {
+                        translation,
+                        mesh_label,
+                        material_label,
+                        bounds,
+                    });
+                }
                 baked.volume.as_ref().map(|cloud| {
                     load_context.add_labeled_asset(
                         format!("{}@cloud-image", name),
@@ -217,7 +264,8 @@ impl VoxSceneLoader {
                     model,
                     retain_voxel_data: settings.retain_voxel_data,
                     mesh_asset_usage: mesh_asset_usage(settings.retain_mesh_data),
-                    has_mesh,
+                    chunked: baked.chunked,
+                    meshes,
                     has_cloud,
                 }
             })
@@ -251,9 +299,10 @@ mod tests {
         world_serialization::{WorldAsset, WorldAssetRoot},
     };
 
+    use super::VoxLoaderSettings;
     use crate::{
-        VoxelCloudSource, VoxelLayer, VoxelModel, VoxelModelInstance, VoxelModelSource,
-        test_support::setup_and_load_voxel_scene,
+        StaticVoxelChunks, VoxelCloudSource, VoxelLayer, VoxelModel, VoxelModelInstance,
+        VoxelModelSource, test_support::setup_and_load_voxel_scene,
     };
 
     #[test]
@@ -272,6 +321,77 @@ mod tests {
             4,
             "Same 4 models are instanced through the scene"
         );
+    }
+
+    #[test]
+    fn chunked_labeled_model_spawns_shared_palette_mesh_children() {
+        use crate::test_support::{load_voxel_scene, setup_app_with_settings};
+        use bevy::{camera::primitives::MeshAabb, mesh::Mesh, transform::components::Transform};
+
+        let mut app = App::new();
+        setup_app_with_settings(
+            &mut app,
+            VoxLoaderSettings {
+                retain_mesh_data: true,
+                retain_voxel_data: true,
+                chunk_size: std::num::NonZeroU32::new(2),
+                texture_mode: vox_bake::VoxelTextureMode::Palette,
+                ..Default::default()
+            },
+        );
+        let handle = load_voxel_scene(&app, "test.vox#outer-group/inner-group/dice");
+        app.update();
+        let scene_root = app.world_mut().spawn(WorldAssetRoot(handle)).id();
+        app.update();
+        let world = app.world();
+        let root = world.get::<Children>(scene_root).unwrap()[0];
+        assert!(world.get::<StaticVoxelChunks>(root).is_some());
+        assert!(world.get::<VoxelModelSource>(root).is_some());
+        assert!(world.get::<Mesh3d>(root).is_none());
+        let children = world.get::<Children>(root).unwrap();
+        assert!(children.len() > 1);
+        let meshes = world.resource::<Assets<Mesh>>();
+        let material = world
+            .get::<MeshMaterial3d<StandardMaterial>>(children[0])
+            .unwrap();
+        let mut translations = Vec::new();
+        for &child in children {
+            let mesh = world.get::<Mesh3d>(child).unwrap();
+            let bounds = world.get::<bevy::camera::primitives::Aabb>(child).unwrap();
+            assert_eq!(
+                bounds.half_extents,
+                meshes
+                    .get(mesh.id())
+                    .unwrap()
+                    .get_aabb()
+                    .unwrap()
+                    .half_extents
+            );
+            assert!(bounds.half_extents.max_element() <= 1.0);
+            assert_eq!(
+                world
+                    .get::<MeshMaterial3d<StandardMaterial>>(child)
+                    .unwrap()
+                    .0,
+                material.0
+            );
+            translations.push(world.get::<Transform>(child).unwrap().translation);
+        }
+        assert!(translations.iter().any(|&value| value != translations[0]));
+
+        #[cfg(feature = "modify_voxels")]
+        {
+            let world = app.world_mut();
+            let mut state = bevy::ecs::system::SystemState::<crate::VoxelModelAssets>::new(world);
+            assert_eq!(
+                state.get_mut(world).unwrap().modify(
+                    root,
+                    crate::VoxelRegionMode::All,
+                    |_, voxel, _| voxel.clone()
+                ),
+                Err(crate::ModifyVoxelError::StaticChunks),
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,60 @@ use vox_bake::{BakedMesh, BakedMeshAtlas};
 
 pub(crate) type MeshAtlas = BakedMeshAtlas;
 
+pub(crate) struct RenderBake {
+    pub chunked: bool,
+    pub meshes: Vec<([f32; 3], MeshAtlas)>,
+    pub volume: Option<vox_bake::BakedVolume>,
+    pub average_ior: Option<f32>,
+    pub share_material: bool,
+}
+
+pub(crate) fn bake_render_model(
+    grid: &vox_bake::VoxelGrid,
+    palette: &vox_bake::BakedPalette,
+    settings: &vox_bake::VoxBakeSettings,
+    chunk_size: Option<std::num::NonZeroU32>,
+) -> Result<RenderBake, vox_bake::BakeError> {
+    if let Some(chunk_size) = chunk_size
+        && let Some(mut baked) = vox_bake::bake_model_chunks(grid, palette, settings, chunk_size)?
+    {
+        let share_material = settings.texture_mode == vox_bake::VoxelTextureMode::Palette;
+        if share_material {
+            let mut used = [false; 256];
+            for (_, atlas) in &baked.surfaces {
+                for &index in &atlas.used_palette_indices {
+                    used[index as usize] = true;
+                }
+            }
+            if let Some((_, atlas)) = baked.surfaces.first_mut() {
+                atlas.used_palette_indices = (0..=u8::MAX)
+                    .filter(|&index| used[index as usize])
+                    .collect();
+            }
+        }
+        return Ok(RenderBake {
+            chunked: true,
+            meshes: baked.surfaces,
+            volume: baked.volume,
+            average_ior: baked.average_ior,
+            share_material,
+        });
+    }
+
+    let baked = vox_bake::bake_model(grid, palette, settings)?;
+    Ok(RenderBake {
+        chunked: false,
+        meshes: baked
+            .surface
+            .into_iter()
+            .map(|atlas| ([0.0; 3], atlas))
+            .collect(),
+        volume: baked.volume,
+        average_ior: baked.average_ior,
+        share_material: false,
+    })
+}
+
 pub(crate) fn to_bevy_mesh(mesh: BakedMesh, asset_usage: RenderAssetUsages) -> Mesh {
     let mut bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, asset_usage);
     bevy_mesh.insert_attribute(

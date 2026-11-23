@@ -35,6 +35,8 @@ use flipbook::{FlipbookFrame, FlipbookPlayer};
 use thiserror::Error;
 use vox_bake::{BakeError, BakedModel, BakedPalette, VoxBakeSettings, VoxelGrid};
 pub(crate) use voxel::RawVoxel;
+#[cfg(feature = "modify_voxels")]
+pub(super) mod editable_chunks;
 pub(super) mod mesh;
 #[cfg(feature = "modify_voxels")]
 pub(super) mod modify;
@@ -52,6 +54,8 @@ mod voxel;
 pub struct VoxelModel {
     pub(crate) grid: VoxelGrid,
     pub(crate) bake_settings: VoxBakeSettings,
+    #[cfg(feature = "modify_voxels")]
+    editable_chunks: Option<editable_chunks::EditableChunks>,
 }
 
 impl Default for VoxelModel {
@@ -66,6 +70,8 @@ impl VoxelModel {
         Self {
             grid: VoxelGrid::empty(size.into(), settings.mesh_outer_faces),
             bake_settings: settings,
+            #[cfg(feature = "modify_voxels")]
+            editable_chunks: None,
         }
     }
 
@@ -73,6 +79,8 @@ impl VoxelModel {
         Self {
             grid,
             bake_settings,
+            #[cfg(feature = "modify_voxels")]
+            editable_chunks: None,
         }
     }
 
@@ -113,6 +121,9 @@ struct VoxelInstanceAssets {
     material: Option<&'static MeshMaterial3d<StandardMaterial>>,
     cloud: Option<&'static VoxelCloudSource>,
     mesh_asset_usage: Option<&'static VoxelMeshAssetUsage>,
+    static_chunks: Option<&'static crate::StaticVoxelChunks>,
+    #[cfg(feature = "modify_voxels")]
+    editable_chunks: Option<&'static editable_chunks::EditableChunkRoot>,
 }
 
 /// An error encountered while creating a generated voxel scene or animation.
@@ -125,6 +136,10 @@ pub enum CreateVoxelSceneError {
     /// The animation contained no frames.
     #[error("voxel animation requires at least one frame")]
     EmptyAnimation,
+    /// Editable chunks require greedy meshing.
+    #[cfg(feature = "modify_voxels")]
+    #[error("editable chunks require greedy meshing")]
+    UnsupportedEditableChunks,
     /// Baking a voxel model failed.
     #[error(transparent)]
     Bake(#[from] BakeError),
@@ -139,6 +154,9 @@ pub struct VoxelSceneSettings {
     /// Whether generated mesh data is retained for CPU-side use, such as mesh picking or
     /// collider generation.
     pub retain_mesh_data: bool,
+    /// Edge length in voxels for static chunks created by `create_scene`.
+    /// Greedy meshes support chunking.
+    pub chunk_size: Option<std::num::NonZeroU32>,
 }
 
 #[cfg(feature = "generate_voxels")]
@@ -201,28 +219,47 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
         palette_handle: Handle<VoxelPalette>,
         settings: VoxelSceneSettings,
     ) -> Result<Handle<WorldAsset>, CreateVoxelSceneError> {
+        use bevy::camera::primitives::MeshAabb;
+
         let mesh_asset_usage = settings.mesh_asset_usage();
         let palette = self
             .model_assets
             .palettes
             .get(&palette_handle)
             .ok_or(CreateVoxelSceneError::PaletteUnavailable)?;
-        let (maybe_atlas, average_ior, maybe_cloud) = model.remesh(&palette.baked)?;
-        let (maybe_mesh_handle, maybe_material_handle) =
-            maybe_atlas.map_or((None, None), |atlas| {
-                let mut material = palette
-                    .create_atlas_material(&atlas, |_, image| self.model_assets.images.add(image));
-                let mesh_handle = self
-                    .model_assets
-                    .meshes
-                    .add(mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage));
-                configure_material(&mut material, average_ior, &model);
-                (
-                    Some(mesh_handle),
-                    Some(self.model_assets.materials.add(material)),
-                )
-            });
-        let cloud_image = maybe_cloud.map(|image| self.model_assets.images.add(image));
+        let baked = mesh::bake_render_model(
+            &model.grid,
+            &palette.baked,
+            &model.bake_settings,
+            settings.chunk_size,
+        )?;
+        let mut shared_material = None;
+        let mut render_meshes = Vec::with_capacity(baked.meshes.len());
+        for (translation, atlas) in baked.meshes {
+            let material = match &shared_material {
+                Some(handle) => Handle::clone(handle),
+                None => {
+                    let mut material = palette.create_atlas_material(&atlas, |_, image| {
+                        self.model_assets.images.add(image)
+                    });
+                    configure_material(&mut material, baked.average_ior, &model);
+                    let handle = self.model_assets.materials.add(material);
+                    if baked.share_material {
+                        shared_material = Some(handle.clone());
+                    }
+                    handle
+                }
+            };
+            let mesh = mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage);
+            let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
+            let mesh = self.model_assets.meshes.add(mesh);
+            render_meshes.push((translation, Mesh3d(mesh), MeshMaterial3d(material), bounds));
+        }
+        let cloud_image = baked.volume.as_ref().map(|cloud| {
+            self.model_assets
+                .images
+                .add(cloud::create_cloud_image(cloud))
+        });
         let model_size = model._size().as_vec3() * model.bake_settings.voxel_size;
         let model_source = settings
             .retain_voxel_data
@@ -238,10 +275,24 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
         if let Some(model_source) = model_source {
             root.insert(model_source);
         }
-        if let Some(mesh_handle) = maybe_mesh_handle {
-            root.insert((Mesh3d(mesh_handle), VoxelMeshAssetUsage(mesh_asset_usage)));
-            if let Some(material_handle) = maybe_material_handle {
-                root.insert(MeshMaterial3d(material_handle));
+        if baked.chunked {
+            root.insert(crate::StaticVoxelChunks);
+        }
+        for (translation, mesh, material, bounds) in render_meshes {
+            let render = (mesh, material, VoxelMeshAssetUsage(mesh_asset_usage));
+            if baked.chunked {
+                root.with_children(|children| {
+                    let mut child = children.spawn((
+                        render,
+                        Transform::from_translation(translation.into()),
+                        Visibility::Inherited,
+                    ));
+                    if let Some(bounds) = bounds {
+                        child.insert(bounds);
+                    }
+                });
+            } else {
+                root.insert(render);
             }
         }
         if let Some(cloud_image) = cloud_image {
