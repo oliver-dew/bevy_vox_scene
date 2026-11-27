@@ -28,23 +28,7 @@ fn main() {
     App::new()
         .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
-        .add_plugins((
-            DefaultPlugins,
-            VoxScenePlugin {
-                global_settings: Some(VoxLoaderSettings {
-                    voxel_size: VOXEL_SIZE,
-                    diffuse_roughness: 0.95,
-                    texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
-                        ambient_occlusion: Some(AmbientOcclusionSettings {
-                            depth: 3,
-                            ..default()
-                        }),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-            },
-        ))
+        .add_plugins((DefaultPlugins, VoxScenePlugin))
         .add_systems(Startup, setup)
         .add_systems(Update, toggle_pause.run_if(on_message::<KeyboardInput>))
         .add_systems(
@@ -108,7 +92,22 @@ fn setup(
     ));
 
     commands
-        .spawn(WorldAssetRoot(assets.load("deer.vox")))
+        .spawn(WorldAssetRoot(
+            assets
+                .load_builder()
+                .with_settings(|settings: &mut VoxLoaderSettings| {
+                    settings.voxel_size = VOXEL_SIZE;
+                    settings.diffuse_roughness = 0.95;
+                    settings.texture_mode = VoxelTextureMode::Packed(TexturePackSettings {
+                        ambient_occlusion: Some(AmbientOcclusionSettings {
+                            depth: 3,
+                            ..default()
+                        }),
+                        ..default()
+                    });
+                })
+                .load("deer.vox"),
+        ))
         .observe(play_deer_transform);
 }
 

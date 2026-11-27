@@ -2,6 +2,8 @@
 
 ## 0.24
 
+- Removed `VoxScenePlugin::global_settings`. Pass `VoxLoaderSettings` through Bevy’s `LoadBuilder::with_settings` or asset metadata.
+
 Two new features:
 
 ### 1. Bevelled meshes

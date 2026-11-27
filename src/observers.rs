@@ -29,7 +29,7 @@ use flipbook::FlipbookPlayer;
 /// #     App::new()
 /// #         .add_plugins((
 /// #             DefaultPlugins,
-/// #             VoxScenePlugin::default()
+/// #             VoxScenePlugin
 /// #         ))
 /// #         .add_systems(Startup, setup)
 /// #     .run();

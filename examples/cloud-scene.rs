@@ -13,7 +13,7 @@ fn main() {
     App::new()
         .add_plugins((
             DefaultPlugins,
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
             PanOrbitCameraPlugin,
         ))
         .register_type::<FogVolume>()

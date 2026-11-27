@@ -5,20 +5,7 @@ use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            VoxScenePlugin {
-                // Using global settings because Bevy's `load_with_settings` has a couple of issues:
-                // https://github.com/bevyengine/bevy/issues/12320
-                // https://github.com/bevyengine/bevy/issues/11111
-                global_settings: Some(VoxLoaderSettings {
-                    voxel_size: 0.1,
-                    mesh_offset: UnitOffset::CENTER_BASE, // centre the model at its base
-                    ..default()
-                }),
-            },
-            PanOrbitCameraPlugin,
-        ))
+        .add_plugins((DefaultPlugins, VoxScenePlugin, PanOrbitCameraPlugin))
         .add_systems(Startup, setup)
         .run();
 }
@@ -60,7 +47,15 @@ fn setup(
         // Only load a single model when using `UnitOffset::CENTER_BASE`
         // If you attempt to load a scene containing several models using a setting other than the default of `UnitOffset::CENTER`,
         // their transforms will be messed up
-        WorldAssetRoot(assets.load("study.vox#workstation/desk")),
+        WorldAssetRoot(
+            assets
+                .load_builder()
+                .with_settings(|settings: &mut VoxLoaderSettings| {
+                    settings.voxel_size = 0.1;
+                    settings.mesh_offset = UnitOffset::CENTER_BASE; // centre the model at its base
+                })
+                .load("study.vox#workstation/desk"),
+        ),
     );
 
     // Add a ground plane for the voxel desk to stand on

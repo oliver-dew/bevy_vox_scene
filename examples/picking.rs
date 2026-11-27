@@ -85,7 +85,7 @@ fn main() -> Result<(), String> {
         .add_plugins((
             DefaultPlugins,
             MeshPickingPlugin,
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
             PanOrbitCameraPlugin,
         ))
         .insert_resource(MeshPickingSettings {
@@ -442,7 +442,7 @@ mod tests {
             WorldSerializationPlugin::default(),
             MeshPlugin,
             MaterialPlugin::<StandardMaterial>::default(),
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
         ))
         .init_asset::<Image>()
         .init_resource::<CanvasSettings>()

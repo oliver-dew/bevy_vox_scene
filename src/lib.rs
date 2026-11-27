@@ -12,7 +12,7 @@
 //!    App::new()
 //!    .add_plugins((
 //!        DefaultPlugins,
-//!        VoxScenePlugin::default(),
+//!        VoxScenePlugin,
 //!    ))
 //!    .add_systems(Startup, setup)
 //!    .run();
@@ -101,11 +101,7 @@ use crate::model::VoxelMeshAssetUsage;
 ///
 /// Registers an [`bevy::asset::AssetLoader`] capable of loading `.vox` files as spawnable [`VoxelScene`]s.
 #[derive(Default)]
-pub struct VoxScenePlugin {
-    /// Override loader settings for every VOX load. Leave unset to use per-asset
-    /// settings from Bevy's load builder or asset metadata.
-    pub global_settings: Option<VoxLoaderSettings>,
-}
+pub struct VoxScenePlugin;
 
 impl Plugin for VoxScenePlugin {
     fn build(&self, app: &mut App) {
@@ -123,9 +119,7 @@ impl Plugin for VoxScenePlugin {
             .register_type::<VoxelPaletteSource>()
             .register_type::<VoxelCloudSource>()
             .register_type::<VoxelMeshAssetUsage>()
-            .register_asset_loader(VoxSceneLoader {
-                global_settings: self.global_settings.clone(),
-            })
+            .register_asset_loader(VoxSceneLoader)
             .add_observer(observers::on_voxel_scene_ready);
         #[cfg(feature = "modify_voxels")]
         model::editable_chunks::install(app);

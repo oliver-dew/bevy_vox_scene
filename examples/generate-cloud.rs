@@ -15,7 +15,7 @@ fn main() {
         .add_plugins((
             DefaultPlugins,
             PanOrbitCameraPlugin,
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
         ))
         .register_type::<FogVolume>()
         .add_systems(Startup, (setup_light_camera, spawn_cloud))

@@ -43,7 +43,7 @@ fn main() {
     App::new()
         .add_plugins((
             DefaultPlugins, 
-            VoxScenePlugin::default()
+            VoxScenePlugin
         )) // 3.
         .add_systems(Startup, setup)
         .run();
@@ -137,11 +137,10 @@ let workstation: Handle<WorldAsset> = assets
 commands.spawn(WorldAssetRoot(workstation));
 ```
 
-Use `VoxScenePlugin::default()` for per-load settings. A configured
-`global_settings` overrides them. Editable chunk settings apply to the source
-file, including models referenced by its labels. Meshes are published as chunk
-children, so the single-mesh `@mesh` and `@material` labels are unavailable
-for that load.
+Pass loader settings with `LoadBuilder::with_settings` or asset metadata.
+Settings apply to the source file, including models referenced by its labels.
+Editable meshes are published as chunk children, so the single-mesh `@mesh`
+and `@material` labels are unavailable for that load.
 
 For generated models, call `VoxelSceneAssets::create_editable_chunked_scene`
 with a nonzero chunk edge. Both paths support greedy and beveled meshing in

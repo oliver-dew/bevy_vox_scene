@@ -89,9 +89,7 @@ impl LoadedVoxelModel {
 /// You can load multiple models from the same `.vox` file by appending `#{name}` to the asset loading path, where `{name}` corresponds to the object's name in the Magical Voxel world editor.
 /// You can load unnamed models by appending `#model{no}` to the asset loading path, where `{no}` corresponds to the model index in the file. Note that this index is subject to change if you delete models in the Magica Voxel file.
 #[derive(TypePath)]
-pub(super) struct VoxSceneLoader {
-    pub(super) global_settings: Option<VoxLoaderSettings>,
-}
+pub(super) struct VoxSceneLoader;
 
 /// How a loaded VOX model is split into render chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +226,6 @@ impl VoxSceneLoader {
             Err(error) => return Err(VoxLoaderError::InvalidAsset(anyhow!(error))),
         };
         info!("Loading {}", load_context.path());
-        let settings = self.global_settings.clone().unwrap_or(settings.clone());
 
         let (chunk_size, editable_chunk_size) = match settings.voxel_chunks {
             Some(VoxelChunks::Static(edge)) => (Some(edge), None),
@@ -248,7 +245,7 @@ impl VoxSceneLoader {
                 "editable VOX chunks require the modify_voxels feature"
             )));
         }
-        let bake_settings = VoxBakeSettings::from(&settings);
+        let bake_settings = VoxBakeSettings::from(settings);
         let baked_scene = vox_bake::bake_scene_with(&file, &bake_settings, |grid, palette| {
             if editable_chunk_size.is_some() {
                 Ok(None)
@@ -422,18 +419,19 @@ mod tests {
     #[cfg(feature = "modify_voxels")]
     #[test]
     fn labeled_model_loads_as_editable_chunks() {
-        use crate::test_support::{load_voxel_scene, setup_app_with_settings};
+        use crate::test_support::{load_voxel_scene, setup_app};
         use bevy::{ecs::system::SystemState, math::IVec3};
 
         let mut app = App::new();
-        setup_app_with_settings(
-            &mut app,
+        setup_app(&mut app);
+        let handle = load_voxel_scene(
+            &app,
+            "test.vox#outer-group/inner-group/dice",
             VoxLoaderSettings {
                 voxel_chunks: Some(super::VoxelChunks::Editable(2)),
                 ..Default::default()
             },
         );
-        let handle = load_voxel_scene(&app, "test.vox#outer-group/inner-group/dice");
         app.update();
         let scene = app.world_mut().spawn(WorldAssetRoot(handle)).id();
         app.update();
@@ -476,12 +474,14 @@ mod tests {
 
     #[test]
     fn chunked_labeled_model_spawns_shared_palette_mesh_children() {
-        use crate::test_support::{load_voxel_scene, setup_app_with_settings};
+        use crate::test_support::{load_voxel_scene, setup_app};
         use bevy::{camera::primitives::MeshAabb, mesh::Mesh, transform::components::Transform};
 
         let mut app = App::new();
-        setup_app_with_settings(
-            &mut app,
+        setup_app(&mut app);
+        let handle = load_voxel_scene(
+            &app,
+            "test.vox#outer-group/inner-group/dice",
             VoxLoaderSettings {
                 retain_mesh_data: true,
                 retain_voxel_data: true,
@@ -490,7 +490,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        let handle = load_voxel_scene(&app, "test.vox#outer-group/inner-group/dice");
         app.update();
         let scene_root = app.world_mut().spawn(WorldAssetRoot(handle)).id();
         app.update();

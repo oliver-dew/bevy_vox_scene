@@ -26,7 +26,7 @@ fn main() {
     App::new()
         .add_plugins((
             DefaultPlugins,
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
             PanOrbitCameraPlugin,
         ))
         .add_systems(Startup, (generate_animation, spawn_camera))

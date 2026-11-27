@@ -15,36 +15,38 @@ pub(crate) fn setup_and_load_voxel_scene(
     filename: &'static str,
 ) -> Handle<WorldAsset> {
     setup_app(app);
-    load_voxel_scene(app, filename)
-}
-
-pub(crate) fn load_voxel_scene(app: &App, filename: &'static str) -> Handle<WorldAsset> {
-    let assets = app.world().resource::<AssetServer>();
-    bevy::tasks::block_on(assets.load_builder().load_untyped_async(filename))
-        .expect(format!("Loaded {filename}").as_str())
-        .typed::<WorldAsset>()
-}
-
-pub(crate) fn setup_app(app: &mut App) {
-    setup_app_with_settings(
+    load_voxel_scene(
         app,
+        filename,
         VoxLoaderSettings {
             retain_voxel_data: true,
             ..Default::default()
         },
-    );
+    )
 }
 
-pub(crate) fn setup_app_with_settings(app: &mut App, settings: VoxLoaderSettings) {
+pub(crate) fn load_voxel_scene(
+    app: &App,
+    filename: &'static str,
+    settings: VoxLoaderSettings,
+) -> Handle<WorldAsset> {
+    let assets = app.world().resource::<AssetServer>();
+    let builder = assets
+        .load_builder()
+        .with_settings(move |current: &mut VoxLoaderSettings| *current = settings.clone());
+    bevy::tasks::block_on(builder.load_untyped_async(filename))
+        .unwrap_or_else(|error| panic!("Failed to load {filename}: {error}"))
+        .typed::<WorldAsset>()
+}
+
+pub(crate) fn setup_app(app: &mut App) {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
         WorldSerializationPlugin::default(),
         MeshPlugin,
         MaterialPlugin::<StandardMaterial>::default(),
-        VoxScenePlugin {
-            global_settings: Some(settings),
-        },
+        VoxScenePlugin,
     ))
     .init_asset::<Image>();
 }

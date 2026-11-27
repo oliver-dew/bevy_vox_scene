@@ -15,23 +15,7 @@ use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 /// Press A to toggle Baked Ambient Occlusion
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin {
-                global_settings: Some(VoxLoaderSettings {
-                    texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
-                        log_diagnostics: true,
-                        ambient_occlusion: Some(AmbientOcclusionSettings {
-                            depth: 4,
-                            intensity: 1.0,
-                        }),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-            },
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -71,7 +55,21 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     ));
     commands.spawn(
         // Load a model nested inside a group by using a `/` to separate the path components
-        WorldAssetRoot(asset_server.load("study.vox#workstation/desk")),
+        WorldAssetRoot(
+            asset_server
+                .load_builder()
+                .with_settings(|settings: &mut VoxLoaderSettings| {
+                    settings.texture_mode = VoxelTextureMode::Packed(TexturePackSettings {
+                        log_diagnostics: true,
+                        ambient_occlusion: Some(AmbientOcclusionSettings {
+                            depth: 4,
+                            intensity: 1.0,
+                        }),
+                        ..default()
+                    });
+                })
+                .load("study.vox#workstation/desk"),
+        ),
     );
 }
 

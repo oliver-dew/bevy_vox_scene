@@ -11,7 +11,7 @@ fn main() {
         .add_plugins((
             DefaultPlugins,
             PanOrbitCameraPlugin,
-            VoxScenePlugin::default(),
+            VoxScenePlugin,
         ))
         .add_systems(Startup, (setup_camera, setup))
         .run();

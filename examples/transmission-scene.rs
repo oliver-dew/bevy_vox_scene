@@ -14,24 +14,7 @@ use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelMesher, Voxel
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin {
-                global_settings: Some(VoxLoaderSettings {
-                    voxel_size: 0.05,
-                    mesher: VoxelMesher::Beveled,
-                    texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
-                        ambient_occlusion: Some(AmbientOcclusionSettings {
-                            depth: 3,
-                            intensity: 1.0,
-                        }),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-            },
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .run();
 }
@@ -82,5 +65,20 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         Transform::from_scale(Vec3::splat(30.0)),
     ));
 
-    commands.spawn(WorldAssetRoot(assets.load("study.vox")));
+    commands.spawn(WorldAssetRoot(
+        assets
+            .load_builder()
+            .with_settings(|settings: &mut VoxLoaderSettings| {
+                settings.voxel_size = 0.05;
+                settings.mesher = VoxelMesher::Beveled;
+                settings.texture_mode = VoxelTextureMode::Packed(TexturePackSettings {
+                    ambient_occlusion: Some(AmbientOcclusionSettings {
+                        depth: 3,
+                        intensity: 1.0,
+                    }),
+                    ..default()
+                });
+            })
+            .load("study.vox"),
+    ));
 }

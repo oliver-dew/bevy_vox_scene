@@ -6,7 +6,7 @@ use bevy_vox_scene::VoxScenePlugin;
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, VoxScenePlugin::default()))
+        .add_plugins((DefaultPlugins, VoxScenePlugin))
         .add_systems(Startup, setup)
         .run();
 }
