@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, num::NonZeroU32, sync::OnceLock};
 
-use crate::bevel::{QuadMapping, append_beveled};
+use crate::bevel::{BevelRegion, QuadMapping, append_beveled};
 use crate::{
     BakedImage, BakedMesh, BakedMeshAtlas, BakedPalette, BakedPixelFormat, BakedQuad, BakedVolume,
     TextureMipPolicy, VoxBakeSettings, VoxelGrid, VoxelMesher, VoxelTextureMode,
@@ -73,6 +73,7 @@ pub fn bake_model(
                 quads,
                 mesh_position_offset(grid, settings),
                 grid.padding >= 2,
+                None,
             )
         })
         .transpose()?;
@@ -95,19 +96,15 @@ pub struct BakedModelChunks {
     pub average_ior: Option<f32>,
 }
 
-/// Bake greedy chunks using neighbouring voxels for face visibility and AO.
+/// Bake chunks using neighbouring voxels for visibility, bevels, and AO.
 ///
-/// Returns `None` when the settings require bevels.
+/// Both mesher styles return a chunk collection, including for an empty model.
 pub fn bake_model_chunks(
     grid: &VoxelGrid,
     palette: &BakedPalette,
     settings: &VoxBakeSettings,
     chunk_size: NonZeroU32,
 ) -> Result<Option<BakedModelChunks>, BakeError> {
-    if settings.mesher != VoxelMesher::Greedy {
-        return Ok(None);
-    }
-
     let classified = classify_voxels(
         &grid.voxels,
         settings.texture_mode,
@@ -180,6 +177,17 @@ pub fn bake_greedy_chunk(
     key: [u32; 3],
 ) -> Result<Option<([f32; 3], BakedMeshAtlas)>, BakeError> {
     assert_eq!(settings.mesher, VoxelMesher::Greedy);
+    bake_model_chunk(grid, palette, settings, chunk_size, key)
+}
+
+/// Bake one chunk with its own texture mappings and any neighbouring bevel sources.
+pub fn bake_model_chunk(
+    grid: &VoxelGrid,
+    palette: &BakedPalette,
+    settings: &VoxBakeSettings,
+    chunk_size: NonZeroU32,
+    key: [u32; 3],
+) -> Result<Option<([f32; 3], BakedMeshAtlas)>, BakeError> {
     bake_chunk(grid, settings, chunk_size, key, |origin, dimensions| {
         let voxels = copy_chunk(grid, &grid.voxels, origin, dimensions);
         classify_voxels(
@@ -231,10 +239,13 @@ fn bake_chunk(
     }
     // The AO stencil can reach depth voxels beyond any side of the owned cells.
     // Clip the copied halo at the grid edge, where AO already treats samples as empty.
+    let beveled = settings.mesher == VoxelMesher::Beveled && grid.padding >= 2;
+    let donors = u32::from(beveled);
     let halo = settings
         .texture_mode
         .baked_ambient_occlusion()
-        .map_or(1, |ao| ao.depth as u32);
+        .map_or(1, |ao| ao.depth as u32)
+        + donors;
     let origin = first.map(|axis| axis.saturating_sub(halo));
     let dimensions = std::array::from_fn(|axis| {
         (first[axis] + size[axis])
@@ -244,13 +255,20 @@ fn bake_chunk(
     });
     let local_first: [u32; 3] = std::array::from_fn(|axis| first[axis] - origin[axis]);
     let voxels = read_voxels(origin, dimensions);
+    let local_end: [u32; 3] = std::array::from_fn(|axis| local_first[axis] + size[axis]);
     let quads = crate::mesh::greedy_mesh_quads_in_extent(
         &voxels,
         dimensions,
-        local_first.map(|axis| axis - 1),
-        std::array::from_fn(|axis| local_first[axis] + size[axis]),
+        local_first.map(|axis| (axis - 1).saturating_sub(donors)),
+        std::array::from_fn(|axis| (local_end[axis] + donors).min(dimensions[axis] - 1)),
     );
-    if quads.is_empty() {
+    let owned = beveled.then(|| BevelRegion {
+        first: glam::IVec3::from_array(local_first.map(|axis| axis as i32)),
+        end: glam::IVec3::from_array(local_end.map(|axis| axis as i32)),
+    });
+    if quads.is_empty()
+        || owned.is_some_and(|region| !quads.iter().any(|quad| region.intersects_quad(quad)))
+    {
         return Ok(None);
     }
     let atlas = bake_surface(
@@ -259,8 +277,12 @@ fn bake_chunk(
         settings,
         quads,
         local_first.map(|axis| axis as f32 * settings.voxel_size),
-        false,
+        beveled,
+        owned,
     )?;
+    if atlas.mesh.indices.is_empty() {
+        return Ok(None);
+    }
     let model_offset = settings.mesh_offset.to_array();
     let translation = std::array::from_fn(|axis| {
         ((first[axis] - padding) as f32 - grid.model_dimensions[axis] as f32 * model_offset[axis])
@@ -278,6 +300,7 @@ fn mesh_position_offset(grid: &VoxelGrid, settings: &VoxBakeSettings) -> [f32; 3
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bake_surface(
     dimensions: [u32; 3],
     voxels: &[crate::VisibleVoxel],
@@ -285,6 +308,7 @@ fn bake_surface(
     quads: Vec<BakedQuad>,
     position_offset: [f32; 3],
     padded: bool,
+    owned: Option<BevelRegion>,
 ) -> Result<BakedMeshAtlas, BakeError> {
     let ao_settings = settings.texture_mode.baked_ambient_occlusion();
     let pack_settings = match settings.texture_mode {
@@ -437,7 +461,7 @@ fn bake_surface(
     }
 
     if beveled {
-        append_beveled(
+        let emitted = append_beveled(
             &mut mesh,
             &quads,
             &mappings,
@@ -445,7 +469,11 @@ fn bake_surface(
             dimensions,
             settings.voxel_size,
             position_offset,
+            owned,
         );
+        if owned.is_some() {
+            used = emitted;
+        }
     }
 
     Ok(BakedMeshAtlas {
@@ -746,6 +774,49 @@ mod tests {
 
     #[test]
     fn bevels_handle_all_local_occupancy_patterns_in_both_texture_modes() {
+        fn surface_measure(mesh: &BakedMesh, translation: [f32; 3]) -> (f32, f32) {
+            use glam::Vec3;
+            let mut area = 0.0;
+            let mut volume = 0.0;
+            for triangle in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = std::array::from_fn(|i| {
+                    Vec3::from_array(mesh.positions[triangle[i] as usize])
+                        + Vec3::from_array(translation)
+                });
+                let cross = (b - a).cross(c - a);
+                area += cross.length() * 0.5;
+                volume += a.dot(cross) / 6.0;
+            }
+            (area, volume)
+        }
+
+        fn bevel_triangles(
+            atlas: &BakedMeshAtlas,
+            translation: [f32; 3],
+        ) -> Vec<([i32; 3], [([i32; 3], u8); 3])> {
+            let mesh = &atlas.mesh;
+            let mut result = Vec::new();
+            for triangle in mesh.indices.chunks_exact(3) {
+                let normal = mesh.normals[triangle[0] as usize];
+                if normal.iter().filter(|axis| **axis != 0.0).count() < 2 {
+                    continue;
+                }
+                let mut vertices = std::array::from_fn(|i| {
+                    let index = triangle[i] as usize;
+                    let position = std::array::from_fn(|axis| {
+                        ((mesh.positions[index][axis] + translation[axis]) * 24.0).round() as i32
+                    });
+                    let [u, v] = mesh.uv0[index];
+                    let texel = (u * atlas.width as f32) as usize
+                        + (v * atlas.height as f32) as usize * atlas.width as usize;
+                    (position, atlas.palette_indices[texel])
+                });
+                vertices.sort_unstable();
+                result.push((normal.map(|axis| (axis * 100.0).round() as i32), vertices));
+            }
+            result
+        }
+
         let palette = BakedPalette::new(
             vec![
                 BakedMaterial::default(),
@@ -783,6 +854,39 @@ mod tests {
                     .surface
                     .unwrap();
                 let mesh = &atlas.mesh;
+                let (whole_area, whole_volume) = surface_measure(mesh, [0.0; 3]);
+                let chunks =
+                    bake_model_chunks(&grid, &palette, &settings, NonZeroU32::new(1).unwrap())
+                        .unwrap()
+                        .unwrap();
+                let (mut area, mut volume) = (0.0, 0.0);
+                let mut expected_bevels = bevel_triangles(&atlas, [0.0; 3]);
+                let mut actual_bevels = Vec::new();
+                for (translation, chunk) in chunks.surfaces {
+                    let (part_area, part_volume) = surface_measure(&chunk.mesh, translation);
+                    actual_bevels.extend(bevel_triangles(&chunk, translation));
+                    area += part_area;
+                    volume += part_volume;
+                    assert_eq!(chunk.mesh.positions.len(), chunk.mesh.uv0.len());
+                    assert_eq!(
+                        chunk.mesh.uv1.as_ref().map(Vec::len),
+                        mesh.uv1.as_ref().map(|_| chunk.mesh.positions.len())
+                    );
+                }
+                expected_bevels.sort_unstable();
+                actual_bevels.sort_unstable();
+                assert_eq!(
+                    expected_bevels, actual_bevels,
+                    "beveled triangles or materials differ for mask {mask}"
+                );
+                assert!(
+                    (whole_area - area).abs() < 0.0001,
+                    "area differs for mask {mask} in {texture_mode:?}: {whole_area} vs {area}"
+                );
+                assert!(
+                    (whole_volume - volume).abs() < 0.0001,
+                    "volume differs for mask {mask} in {texture_mode:?}"
+                );
                 assert!(!mesh.indices.is_empty());
                 assert_eq!(mesh.positions.len(), mesh.uv0.len());
                 assert_eq!(mesh.positions.len(), mesh.normals.len());

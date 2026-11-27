@@ -75,8 +75,8 @@ pub use flipbook::{FlipbookFrame, FlipbookPlayer, FlipbookRepeatMode};
 #[doc(inline)]
 use load::VoxSceneLoader;
 pub use load::{
-    StaticVoxelChunks, VoxLoaderSettings, VoxelCloudSource, VoxelLayer, VoxelModelInstance,
-    VoxelModelSource, VoxelPaletteSource,
+    StaticVoxelChunks, VoxLoaderSettings, VoxelChunks, VoxelCloudSource, VoxelLayer,
+    VoxelModelInstance, VoxelModelSource, VoxelPaletteSource,
 };
 #[cfg(any(feature = "generate_voxels", feature = "modify_voxels"))]
 pub use model::VoxelModelAssets;
@@ -102,9 +102,8 @@ use crate::model::VoxelMeshAssetUsage;
 /// Registers an [`bevy::asset::AssetLoader`] capable of loading `.vox` files as spawnable [`VoxelScene`]s.
 #[derive(Default)]
 pub struct VoxScenePlugin {
-    /// Inject global settings. This is a workaround for `load_with_settings` currently being broken.
-    /// See: https://github.com/bevyengine/bevy/issues/12320
-    /// and: https://github.com/bevyengine/bevy/issues/11111
+    /// Override loader settings for every VOX load. Leave unset to use per-asset
+    /// settings from Bevy's load builder or asset metadata.
     pub global_settings: Option<VoxLoaderSettings>,
 }
 

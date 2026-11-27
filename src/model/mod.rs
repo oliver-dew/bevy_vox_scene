@@ -55,6 +55,7 @@ pub struct VoxelModel {
     pub(crate) grid: VoxelGrid,
     pub(crate) bake_settings: VoxBakeSettings,
     #[cfg(feature = "modify_voxels")]
+    #[dependency]
     editable_chunks: Option<editable_chunks::EditableChunks>,
 }
 
@@ -136,9 +137,9 @@ pub enum CreateVoxelSceneError {
     /// The animation contained no frames.
     #[error("voxel animation requires at least one frame")]
     EmptyAnimation,
-    /// Editable chunks require greedy meshing.
+    /// Reserved for mesher configurations that cannot be used with editable chunks.
     #[cfg(feature = "modify_voxels")]
-    #[error("editable chunks require greedy meshing")]
+    #[error("this mesher configuration does not support editable chunks")]
     UnsupportedEditableChunks,
     /// Baking a voxel model failed.
     #[error(transparent)]
@@ -155,7 +156,7 @@ pub struct VoxelSceneSettings {
     /// collider generation.
     pub retain_mesh_data: bool,
     /// Edge length in voxels for static chunks created by `create_scene`.
-    /// Greedy meshes support chunking.
+    /// Supports greedy and beveled meshes.
     pub chunk_size: Option<std::num::NonZeroU32>,
 }
 

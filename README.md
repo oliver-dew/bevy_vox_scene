@@ -5,14 +5,14 @@
 [![Latest version](https://img.shields.io/crates/v/bevy_vox_scene.svg)](https://crates.io/crates/bevy_vox_scene)
 [![docs.rs](https://docs.rs/bevy_vox_scene/badge.svg)](https://docs.rs/bevy_vox_scene)
 [![CI](https://github.com/Utsira/bevy_vox_scene/actions/workflows/ci.yml/badge.svg)](https://github.com/Utsira/bevy_vox_scene/actions/workflows/ci.yml)
-[![dependency status](https://deps.rs/crate/bevy_vox_scene/0.23.0/status.svg)](https://deps.rs/crate/bevy_vox_scene/0.23.0)
+[![dependency status](https://deps.rs/crate/bevy_vox_scene/0.24.0/status.svg)](https://deps.rs/crate/bevy_vox_scene/0.24.0)
 [![Bevy tracking](https://img.shields.io/badge/Bevy%20tracking-released%20version-lightblue)](https://bevyengine.org/learn/book/plugin-development/#main-branch-tracking)
 
-A plugin for [bevy](https://bevyengine.org) for loading, generating, and exporting voxel assets. In particular it focuses on supporting all the features of [Magica Voxel](https://ephtracy.github.io) `.vox` files, models, materials, animations, and scenes. Use Magica Voxel as your level editor, and augment your scenes with procedurally generated voxel assets. 
+A plugin for [bevy](https://bevyengine.org) for loading, generating, and exporting voxel assets. In particular it focuses on supporting all the features of [Magica Voxel](https://ephtracy.github.io) `.vox` files: models, materials, animations, and scenes. Use Magica Voxel as your level editor, and augment your scenes with procedurally generated voxel assets. 
 
 ## Why `bevy_vox_scene`?
 
-Whereas other voxel crates focus on massive voxel worlds and efficient spatial partitioning, or on loading a single model with voxel colors but no other material properties, `bevy_vox_scene` can load an entire scene graph from a Magica Voxel world file, or a voxel animation, and it attempts to recreate the material properties from Magica Voxel's render tab. This means you can produce a scene in Bevy that approximates Magica Voxel's raytraced renders, but at Bevy's real-time interactive framerates.
+`bevy_vox_scene` can load an entire scene graph from a Magica Voxel world file, including animations, and recreates the material properties from Magica Voxel's render tab, all using bevy meshes and the `StandardMaterial`. This means you can produce a scene in Bevy that approximates Magica Voxel's raytraced renders, but at Bevy's real-time interactive framerates.
 
 Here is the [study example scene](examples/transmission-scene.rs) as rendered by Magica Voxel's raytracer:
 ![The study scene rendered in Magica Voxel](assets/studyMV.jpg)
@@ -101,10 +101,11 @@ cargo run --example <example name>
 
 ### Static render chunks
 
-For large models that are often only partly in view, opt in with
-`VoxLoaderSettings::chunk_size` or `VoxelSceneSettings::chunk_size` when calling
-`VoxelSceneAssets::create_scene`. For example, set
-`chunk_size: std::num::NonZeroU32::new(32)` for chunks up to 32 voxels per axis.
+For large models that are often only partly in view, set
+`voxel_chunks: Some(VoxelChunks::Static(32))` in `VoxLoaderSettings` for chunks
+up to 32 voxels per axis. The edge length must be positive. The default, `None`,
+uses a single mesh. For generated models, set `VoxelSceneSettings::chunk_size`
+when calling `VoxelSceneAssets::create_scene`.
 
 Each non-empty surface chunk is a separate mesh child, so Bevy can cull it
 independently. The model root has the `StaticVoxelChunks` marker. Picking or
@@ -112,16 +113,39 @@ collider code that needs mesh data should use the children and enable
 `retain_mesh_data`. With `retain_voxel_data`, the root still supports voxel
 queries and export. Static chunk instances reject runtime voxel edits.
 
-Chunking supports greedy meshes in palette or packed texture mode, including
-packed baked ambient occlusion. Beveled meshes use the single-mesh path.
+Chunking supports greedy and beveled meshes in Palette or Packed mode,
+including Packed baked ambient occlusion.
 The additional mesh entities and chunk boundaries can increase draw and quad
 counts, so leave chunking disabled for small props or models that are usually
 fully in view.
 
 ### Editable render chunks
 
-For generated models using greedy meshing in Palette or Packed mode, call
-`VoxelSceneAssets::create_editable_chunked_scene` with a nonzero chunk edge.
+Set `voxel_chunks: Some(VoxelChunks::Editable(16))` in `VoxLoaderSettings` to
+load a `.vox` scene into editable chunks. This retains voxel data automatically,
+requires the default `modify_voxels` feature, and works for
+labeled scenes such as `study.vox#workstation`.
+
+```rust,ignore
+let workstation: Handle<WorldAsset> = assets
+    .load_builder()
+    .with_settings(|settings: &mut VoxLoaderSettings| {
+        settings.voxel_chunks = Some(VoxelChunks::Editable(16));
+        settings.texture_mode = VoxelTextureMode::Palette;
+    })
+    .load("study.vox#workstation");
+commands.spawn(WorldAssetRoot(workstation));
+```
+
+Use `VoxScenePlugin::default()` for per-load settings. A configured
+`global_settings` overrides them. Editable chunk settings apply to the source
+file, including models referenced by its labels. Meshes are published as chunk
+children, so the single-mesh `@mesh` and `@material` labels are unavailable
+for that load.
+
+For generated models, call `VoxelSceneAssets::create_editable_chunked_scene`
+with a nonzero chunk edge. Both paths support greedy and beveled meshing in
+Palette or Packed mode.
 The scene retains the voxel grid. `VoxelModelAssets::modify` applies edits and
 rebakes dirty chunks on the CPU, including neighbouring chunks affected at a
 seam. Bevy updates the render children in `PostUpdate`. The
@@ -129,7 +153,8 @@ seam. Bevy updates the render children in `PostUpdate`. The
 erases against a snapshot of the surface taken at the start of each stroke.
 
 Run `cargo run --release --example picking -- --chunk-size 32` to compare
-chunk sizes. Each released gesture logs the surface chunk count and the mean,
+chunk sizes. Add `--beveled` to run the same canvas with beveled chunks. Each
+released gesture logs the surface chunk count and the mean,
 p95, and maximum brush update times and frame intervals. Brush times include
 synchronous CPU remeshing. Frame intervals also reflect rendering and frame
 pacing. Compare repeated paint and erase strokes from the same starting view,
@@ -146,6 +171,16 @@ glass use the model-wide average IOR. Palette-mode chunks share materials. Cloud
 edits update a separate model-wide density texture. Mixed per-voxel
 transmission uses the `pbr_transmission_textures` feature, enabled by default.
 
+### Bevelled meshing
+
+Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, or pass `--beveled` to `vox-to-gltf`, to chamfer exposed edges and corners by half a voxel. Flat regions still merge greedily, and bevels use the same PBR textures in both packed and palette modes. Models baked with outer faces disabled use square edges so they can meet adjacent tiles.
+
+### Packed textures
+
+- Packed atlases default to `TextureMipPolicy::Disabled`. Use `TextureMipPolicy::Limited { max_lod }` in `TexturePackSettings` to generate a mip chain with mip-safe island padding and alignment. Values above `4` are clamped because each additional level doubles the required padding.
+- Set `TexturePackSettings::log_diagnostics` to `true` to log material and AO atlas dimensions, useful-texel occupancy, padding/alignment overhead, packing waste, island count, and vertex reduction relative to per-color greedy meshing.
+- Packed atlases can optionally bake distance-weighted voxel ambient occlusion by setting `TexturePackSettings::ambient_occlusion` to `Some(AmbientOcclusionSettings { depth, intensity })`. Depths above `8` are clamped, depth `0` disables AO, and palette texture mode cannot be configured with spatial AO.
+
 ## Bevy and Magica Voxel compatibility
 
 | Bevy version | Magica Voxel version                | `bevy-vox-scene` version | 
@@ -161,16 +196,13 @@ transmission uses the `pbr_transmission_textures` feature, enabled by default.
 | 0.18         |                                     | 0.21                     |
 | 0.19         |                                     | 0.22                     |
 | 0.20         | - support scene transform animation | 0.23                     |
+| 0.20         |                                     | 0.24                     |
 
 ## Limitations and workarounds
 
 - When spawning individual named meshes as subassets (`assets.load("study.vox#desk")`), you'll need to ensure that the name you have given it in Magica Voxel is unique within the file. Avoid names that begin with the word `material` or `model` as these are reserved for the various subassets that make up the scene.
 - In MagicaVoxel's raytraced renders, emissive materials contribute to the lighting of a scene. Emissive materials do not currently do this in Bevy, they just glow. If in future Bevy implements a global illumination system, then emissive materials would contribute to the lighting.
 - Material properties (color, roughness, metalness, emission, transparency) are represented by per-model texture atlases indexed by mesh UVs. `VoxelTextureMode::Packed(TexturePackSettings::default())` (the default) packs merged face islands at one texel per voxel to reduce geometry. `VoxelTextureMode::Palette` retains 16x16 palette textures and color-based face merging when lower texture memory is preferable. Neither mode supports "Minecraft" style textures tiled over each voxel; for that effect, consider using [the `bevy_vox_mesh` crate](https://crates.io/crates/bevy_vox_mesh) instead.
-- Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, or pass `--beveled` to `vox-to-gltf`, to chamfer exposed edges and corners by half a voxel. Flat regions still merge greedily, and bevels use the same PBR textures in both packed and palette modes. Models baked with outer faces disabled use square edges so they can meet adjacent tiles.
-- Packed atlases default to `TextureMipPolicy::Disabled`. Use `TextureMipPolicy::Limited { max_lod }` in `TexturePackSettings` to generate a mip chain with mip-safe island padding and alignment. Values above `4` are clamped because each additional level doubles the required padding.
-- Set `TexturePackSettings::log_diagnostics` to `true` to log material and AO atlas dimensions, useful-texel occupancy, padding/alignment overhead, packing waste, island count, and vertex reduction relative to per-color greedy meshing.
-- Packed atlases can optionally bake distance-weighted voxel ambient occlusion by setting `TexturePackSettings::ambient_occlusion` to `Some(AmbientOcclusionSettings { depth, intensity })`. Depths above `8` are clamped, depth `0` disables AO, and palette texture mode cannot be configured with spatial AO.
 
 ### Transparent materials
 

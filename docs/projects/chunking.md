@@ -2,20 +2,21 @@
 
 ## Static render chunks
 
-Static chunking is available through `VoxLoaderSettings::chunk_size` for VOX
-assets and `VoxelSceneSettings::chunk_size` for generated models created with
-`create_scene`. The size is an optional nonzero edge length in voxels. Models
-with the option disabled use their existing single mesh.
+Set `VoxLoaderSettings::voxel_chunks` to `Some(VoxelChunks::Static(16))` for
+static VOX assets or `Some(VoxelChunks::Editable(16))` for editable VOX assets.
+The edge length in voxels must be positive. By default, `None` uses a single
+mesh. Generated models created with `create_scene` opt into static chunking
+through `VoxelSceneSettings::chunk_size`.
 
-The static path bakes each greedy chunk with a visibility halo and places its
+The static path bakes each chunk with a visibility halo and places its
 mesh on a child of the logical model instance. Palette chunks share one
 material across the model. Packed chunks have their own atlases. Clouds keep
 their model-wide density texture, and surface materials use model-wide average
-IOR. Packed AO samples neighbouring chunks through an AO-depth halo. Bevels use the single-mesh path.
+IOR. Packed AO samples neighbouring chunks through an AO-depth halo. Beveled chunks also copy neighbouring face sources and give each shared contour a single owner.
 
 Static chunks support retained voxel queries. Generated models can opt into
 editable chunks through `VoxelSceneAssets::create_editable_chunked_scene`.
-This path supports greedy Palette and Packed meshing with optional packed AO, including glass and cloud materials. Packed chunks have their own atlases and reject edits whose atlases cannot be packed. It applies
+This path supports greedy and beveled Palette and Packed meshing with optional packed AO, including glass and cloud materials. Packed chunks have their own atlases and reject edits whose atlases cannot be packed. It applies
 edits and bakes dirty chunks synchronously, then publishes mesh children in
 `PostUpdate`. The picking example freezes its pick surface for each brush stroke.
 The async worker design below is a later phase.
@@ -58,4 +59,4 @@ Have each pickable chunk child resolve to its owning model instance. Convert wor
 3. Add async batching and test an edit arriving while a seam update is in flight. Confirm both sides publish together, later edits survive, and stale jobs cannot overwrite newer state.
 4. Compare chunk edges of 16, 32, and 64 voxels on the 256³ canvas. Measure edit-to-visible latency, main-thread frame time, dirty chunks per edit, and rendered draw and quad counts. Compare against whole-model CPU remeshing with the same palette and greedy settings. Choose the default chunk size after measuring both a drag across a surface and a stroke across chunk boundaries.
 
-Packed AO uses the configured depth as a conservative invalidation radius when occupancy changes. Bevels need their own seam tests and invalidation rules. Editable palette chunks already track model-wide average IOR and cloud density as voxels change.
+Packed AO expands the invalidation radius when occupancy changes. Beveled meshes also invalidate diagonal neighbours because boundary contours can reference their materials. Editable palette chunks already track model-wide average IOR and cloud density as voxels change.

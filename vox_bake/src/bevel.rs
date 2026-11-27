@@ -88,6 +88,29 @@ impl Grid<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BevelRegion {
+    pub first: IVec3,
+    pub end: IVec3,
+}
+
+impl BevelRegion {
+    pub(crate) fn intersects_quad(self, quad: &BakedQuad) -> bool {
+        let face = Face::new(quad);
+        let first = IVec3::from_array(quad.minimum.map(|axis| axis as i32));
+        let end = first
+            + face.normal.as_ivec3().abs()
+            + face.axes[0].as_ivec3() * quad.width as i32
+            + face.axes[1].as_ivec3() * quad.height as i32;
+        first.cmplt(self.end).all() && end.cmpgt(self.first).all()
+    }
+
+    fn contains(self, voxel: IVec3) -> bool {
+        voxel.cmpge(self.first).all() && voxel.cmplt(self.end).all()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_beveled(
     mesh: &mut BakedMesh,
     quads: &[BakedQuad],
@@ -96,7 +119,8 @@ pub(crate) fn append_beveled(
     dimensions: [u32; 3],
     voxel_size: f32,
     offset: [f32; 3],
-) {
+    owned: Option<BevelRegion>,
+) -> [bool; 256] {
     let grid = Grid { voxels, dimensions };
     let faces: Vec<_> = quads.iter().map(Face::new).collect();
     let mut output = Output {
@@ -105,6 +129,7 @@ pub(crate) fn append_beveled(
         mappings,
         voxel_size,
         offset: Vec3::from_array(offset),
+        used: [false; 256],
     };
     let mut sources = HashMap::new();
     let mut turns = BTreeSet::new();
@@ -134,12 +159,21 @@ pub(crate) fn append_beveled(
                     grid.occupied(cell + corner + inside)
                         && grid.occupied(cell + corner + inside + normal) == backing
                 });
-                flat[y * width + x] = mask.iter().all(|&occupied| occupied);
-                if !flat[y * width + x] {
+                let owns_face = owned.is_none_or(|region| region.contains(owner));
+                let is_flat = mask.iter().all(|&occupied| occupied);
+                flat[y * width + x] = owns_face && is_flat;
+                if owns_face && (is_flat || (backing && mask.iter().any(|&sample| sample))) {
+                    output.used[grid.voxel(owner).index as usize] = true;
+                }
+                if !is_flat {
                     if backing {
-                        append_backing_tile(&mut output, index, &grid, cell, mask, [x, y]);
+                        if owns_face {
+                            append_backing_tile(&mut output, index, &grid, cell, mask, [x, y]);
+                        }
                     } else {
-                        turns.insert(cell.to_array());
+                        if owns_face {
+                            turns.insert(cell.to_array());
+                        }
                         sources.insert((owner, normal), index);
                     }
                 }
@@ -154,8 +188,9 @@ pub(crate) fn append_beveled(
         if cell.iter().any(|axis| axis.rem_euclid(2) == 0) {
             continue;
         }
-        append_turn(&mut output, &grid, &sources, IVec3::from_array(cell));
+        append_turn(&mut output, &grid, &sources, IVec3::from_array(cell), owned);
     }
+    output.used
 }
 
 fn tile_cell(tile: usize) -> i32 {
@@ -275,6 +310,7 @@ fn append_turn(
     grid: &Grid<'_>,
     sources: &HashMap<(IVec3, IVec3), usize>,
     cell: IVec3,
+    owned: Option<BevelRegion>,
 ) {
     let corners: [IVec3; 8] = std::array::from_fn(|i| {
         cell + IVec3::new((i & 1) as i32, ((i >> 1) & 1) as i32, ((i >> 2) & 1) as i32)
@@ -357,7 +393,11 @@ fn append_turn(
             contour.push(crossings[edge].take().expect("closed cube contour"));
             edge = next[edge];
         }
-        output.contour(grid, &contour);
+        // Crossing order is defined by the cell, so every chunk chooses the
+        // same first source voxel and only its chunk emits this contour.
+        if owned.is_none_or(|region| region.contains(first.source.voxel)) {
+            output.contour(grid, &contour);
+        }
     }
 }
 
@@ -374,6 +414,7 @@ struct Output<'a> {
     mappings: &'a [QuadMapping],
     voxel_size: f32,
     offset: Vec3,
+    used: [bool; 256],
 }
 
 impl Output<'_> {
@@ -382,6 +423,9 @@ impl Output<'_> {
         let center = contour.iter().map(|edge| edge.position).sum::<Vec3>() / contour.len() as f32;
         let points: Vec<_> = contour.iter().map(|edge| edge.position).collect();
         let first_material = grid.voxel(first.voxel).index;
+        for edge in contour {
+            self.used[grid.voxel(edge.source.voxel).index as usize] = true;
+        }
         if contour
             .iter()
             .all(|edge| grid.voxel(edge.source.voxel).index == first_material)

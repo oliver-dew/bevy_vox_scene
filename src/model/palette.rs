@@ -218,7 +218,7 @@ impl VoxelPalette {
         )
     }
 
-    #[cfg(all(feature = "generate_voxels", feature = "modify_voxels"))]
+    #[cfg(feature = "modify_voxels")]
     pub(super) fn create_editable_palette_material(
         &self,
         get_handle: impl FnMut(&str, Image) -> Handle<Image>,

@@ -359,6 +359,10 @@ fn attach_model(
             context.get_label_handle(format!("{}@model", model.name())),
         ));
     }
+    #[cfg(feature = "modify_voxels")]
+    if model.editable {
+        entity.insert(crate::model::editable_chunks::EditableChunkRoot);
+    }
     if model.chunked {
         entity.insert(StaticVoxelChunks);
     }

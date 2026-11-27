@@ -13,7 +13,7 @@ use bevy_vox_scene::{
 };
 mod shared;
 use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
-use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelTextureMode};
+use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelMesher, VoxelTextureMode};
 
 const VOXEL_SIZE: f32 = 0.1;
 const BRUSH_RADIUS: i32 = 4;
@@ -48,11 +48,17 @@ fn summarize_ms(samples: &mut [f64]) -> String {
 }
 
 #[derive(Resource)]
-struct CanvasChunkSize(NonZeroU32);
+struct CanvasSettings {
+    chunk_size: NonZeroU32,
+    mesher: VoxelMesher,
+}
 
-impl Default for CanvasChunkSize {
+impl Default for CanvasSettings {
     fn default() -> Self {
-        Self(NonZeroU32::new(16).unwrap())
+        Self {
+            chunk_size: NonZeroU32::new(16).unwrap(),
+            mesher: VoxelMesher::Greedy,
+        }
     }
 }
 
@@ -60,16 +66,20 @@ impl Default for CanvasChunkSize {
 struct StrokeSnapshot;
 
 fn main() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let chunk_size = match args.as_slice() {
-        [] => CanvasChunkSize::default(),
-        [flag, value] if flag == "--chunk-size" => CanvasChunkSize(
-            value
-                .parse()
-                .map_err(|_| "--chunk-size needs a positive integer")?,
-        ),
-        _ => return Err("usage: picking [--chunk-size VOXELS]".into()),
-    };
+    let mut settings = CanvasSettings::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--chunk-size" => {
+                settings.chunk_size = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--chunk-size needs a positive integer")?;
+            }
+            "--beveled" => settings.mesher = VoxelMesher::Beveled,
+            _ => return Err("usage: picking [--chunk-size VOXELS] [--beveled]".into()),
+        }
+    }
 
     App::new()
         .add_plugins((
@@ -82,7 +92,7 @@ fn main() -> Result<(), String> {
             require_markers: true,
             ray_cast_visibility: RayCastVisibility::Any,
         })
-        .insert_resource(chunk_size)
+        .insert_resource(settings)
         .init_resource::<VoxelStroke>()
         .add_systems(Startup, (spawn_camera, spawn_voxels))
         .add_systems(
@@ -120,7 +130,7 @@ fn spawn_camera(mut commands: Commands) {
 fn spawn_voxels(
     mut commands: Commands,
     mut voxel_assets: VoxelSceneAssets,
-    chunk_size: Res<CanvasChunkSize>,
+    settings: Res<CanvasSettings>,
 ) {
     let palette = voxel_assets.add_palette(VoxelPalette::from_colors(
         vec![
@@ -136,6 +146,7 @@ fn spawn_voxels(
         UVec3::splat(256),
         VoxBakeSettings {
             voxel_size: VOXEL_SIZE,
+            mesher: settings.mesher,
             texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
                 ambient_occlusion: Some(AmbientOcclusionSettings::default()),
                 ..default()
@@ -145,7 +156,7 @@ fn spawn_voxels(
         Voxel(1),
     );
     let scene = voxel_assets
-        .create_editable_chunked_scene(data, palette, chunk_size.0, true)
+        .create_editable_chunked_scene(data, palette, settings.chunk_size, true)
         .expect("voxel scene created");
     commands
         .spawn(WorldAssetRoot(scene))
@@ -289,7 +300,7 @@ fn finish_voxel_stroke(
     mut commands: Commands,
     input: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
-    chunk_size: Res<CanvasChunkSize>,
+    settings: Res<CanvasSettings>,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
     mut stroke: ResMut<VoxelStroke>,
@@ -328,8 +339,9 @@ fn finish_voxel_stroke(
     let edit_summary = summarize_ms(&mut timings.edit_ms);
     let frame_summary = summarize_ms(&mut timings.frame_ms);
     info!(
-        "{button:?} stroke | chunk edge {} voxels | {snapshot_count} → {chunks} surface chunks |          brush update wall time ({edit_count} successful, {} failed): {edit_summary} | frame intervals ({frame_count}): {frame_summary}",
-        chunk_size.0, timings.failed_edits,
+        "{button:?} stroke | {:?} mesher | chunk edge {} voxels | {snapshot_count} → {chunks} surface chunks | \
+         brush update wall time ({edit_count} successful, {} failed): {edit_summary} | frame intervals ({frame_count}): {frame_summary}",
+        settings.mesher, settings.chunk_size, timings.failed_edits,
     );
     for snapshot in stroke.snapshot.drain(..) {
         commands.entity(snapshot).try_despawn();
@@ -433,7 +445,7 @@ mod tests {
             VoxScenePlugin::default(),
         ))
         .init_asset::<Image>()
-        .init_resource::<CanvasChunkSize>()
+        .init_resource::<CanvasSettings>()
         .init_resource::<VoxelStroke>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_systems(PreUpdate, sync_canvas_pickability)

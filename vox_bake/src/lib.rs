@@ -23,8 +23,8 @@ pub use atlas::{
     palette_quad_uvs,
 };
 pub use bake::{
-    BakeError, BakedModel, BakedModelChunks, bake_greedy_chunk, bake_model, bake_model_chunks,
-    bake_palette_chunk,
+    BakeError, BakedModel, BakedModelChunks, bake_greedy_chunk, bake_model, bake_model_chunk,
+    bake_model_chunks, bake_palette_chunk,
 };
 #[cfg(feature = "gltf")]
 pub use gltf_export::{

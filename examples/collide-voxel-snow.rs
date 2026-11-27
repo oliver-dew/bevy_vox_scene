@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use bevy::{
+    asset::{AssetApp, io::AssetSourceBuilder},
     core_pipeline::tonemapping::Tonemapping,
-    light::{Atmosphere, atmosphere::ScatteringMedium},
+    light::{Atmosphere, AtmosphereEnvironmentMapLight, SunDisk, atmosphere::ScatteringMedium},
+    pbr::AtmosphereSettings,
     post_process::{
         bloom::Bloom,
         dof::{DepthOfField, DepthOfFieldMode},
@@ -13,13 +15,13 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 use bevy_vox_scene::{
-    VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelInstanceReady, VoxelModel, VoxelModelAssets,
-    VoxelModelSource, VoxelRegion, VoxelRegionMode,
+    VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelChunks, VoxelInstanceReady, VoxelModel,
+    VoxelModelAssets, VoxelModelSource, VoxelRegion, VoxelRegionMode,
 };
 use rand::Rng;
 mod shared;
 use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
-use vox_bake::VoxelTextureMode;
+use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelMesher, VoxelTextureMode};
 
 #[derive(States, Debug, Clone, Default, Hash, Eq, PartialEq)]
 enum AppState {
@@ -28,26 +30,22 @@ enum AppState {
     Ready,
 }
 
-//TODO: fix
-
 // When a snowflake lands on the scenery, it is added to scenery's voxel data, so that snow gradually builds up
 fn main() {
     // Making this frequency not cleanly divisible by the snowflake speed ensures that expensive collisions
     // don't all happen on the same frame
     let snow_spawn_freq = Duration::from_secs_f32(0.213);
     App::new()
+        // Give the snowflake its own asset identity so it can use the same
+        // source file with single-mesh settings.
+        .register_asset_source(
+            "snowflake",
+            AssetSourceBuilder::platform_default("assets", None),
+        )
         .add_plugins((
             DefaultPlugins,
             PanOrbitCameraPlugin,
-            VoxScenePlugin {
-                global_settings: Some(VoxLoaderSettings {
-                    // Retain voxel data so that we can do voxel collision detection and add snow splats to the table
-                    retain_voxel_data: true,
-                    // Use legacy texturing so that we don't need to retexture every time a snowflake lands
-                    texture_mode: VoxelTextureMode::Palette,
-                    ..default()
-                }),
-            },
+            VoxScenePlugin::default(),
         ))
         .add_systems(Startup, setup)
         .add_systems(
@@ -78,46 +76,48 @@ fn setup(
         Camera3d::default(),
         Transform::from_xyz(15.0, 40.0, 90.0).looking_at(Vec3::ZERO, Vec3::Y),
         Tonemapping::BlenderFilmic,
-        Atmosphere::earth(scattering_mediums.add(ScatteringMedium::default())),
+        AtmosphereSettings::default(),
         PanOrbitCamera::default(),
-        Bloom {
-            intensity: 0.3,
-            scale: Vec2::new(2.35, 1.0),
-            ..default()
-        },
-        EnvironmentMapLight {
-            diffuse_map: assets.load("pisa_diffuse.ktx2"),
-            specular_map: assets.load("pisa_specular.ktx2"),
-            intensity: 500.0,
-            ..default()
-        },
+        Bloom::ANAMORPHIC,
+        AtmosphereEnvironmentMapLight::default(),
         DepthOfField {
             mode: DepthOfFieldMode::Bokeh,
             focal_distance: 8.,
-            aperture_f_stops: 0.003,
+            aperture_f_stops: 0.006,
             ..default()
         },
         ChromaticAberration {
-            intensity: 0.04,
+            intensity: 0.02,
             ..default()
         },
     ));
-
+    commands.spawn(Atmosphere::earth(
+        scattering_mediums.add(ScatteringMedium::default()),
+    ));
     commands.spawn((
         DirectionalLight {
             illuminance: light_consts::lux::CLEAR_SUNRISE,
             shadow_maps_enabled: true,
             ..default()
         },
+        SunDisk::EARTH,
         Transform::IDENTITY.looking_to(Vec3::new(0., -1., 0.85), Vec3::Y),
     ));
-    // Scope the observer to this WorldAssetRoot so that it doesn't run
-    // againt the snowflakes when they spawn
+    // Scope the observer to the workstation scene so it skips the flakes.
+    let scene_handle = assets
+        .load_builder()
+        .with_settings(|settings: &mut VoxLoaderSettings| {
+            settings.voxel_chunks = Some(VoxelChunks::Editable(16));
+            let texture_pack = TexturePackSettings {
+                ambient_occlusion: Some(AmbientOcclusionSettings::default()),
+                ..default()
+            };
+            settings.texture_mode = VoxelTextureMode::Packed(texture_pack);
+            settings.mesher = VoxelMesher::Beveled;
+        })
+        .load("study.vox#workstation");
     commands
-        .spawn(
-            // Load a slice of the scene
-            WorldAssetRoot(assets.load("study.vox#workstation")),
-        )
+        .spawn(WorldAssetRoot(scene_handle))
         .observe(identify_scenery)
         .observe(
             |_trigger: On<WorldInstanceReady>, mut app_state: ResMut<NextState<AppState>>| {
@@ -125,21 +125,27 @@ fn setup(
             },
         );
     commands.insert_resource(Scenes {
-        snowflake: assets.load("study.vox#snowflake@mesh"),
-        voxel_material: assets.load("study.vox#snowflake@material"),
+        snowflake: assets
+            .load_builder()
+            .with_settings(snowflake_settings)
+            .load("snowflake://study.vox#snowflake@mesh"),
+        voxel_material: assets
+            .load_builder()
+            .with_settings(snowflake_settings)
+            .load("snowflake://study.vox#snowflake@material"),
     });
 }
 
-/// An observer that marks all objects in the workstation scene with the [`Scenery`] component,
-/// and the center of the workstation screen with the [`FocalPoint`] component.
-///
-/// The advantage of using [`VoxelInstanceSpawned`] as the trigger, rather than an [`OnAdd`] trigger
-/// is that because [`VoxelInstanceSpawned`] "bubbles up" through the hierarchy, you can add it as
-/// an observer on a [`WorldAssetRoot`] and scope the observer system to just that branch, rather than
-/// having to use a global observer on [`OnAdd`] that might require defensive code for other branches
-/// of the scene. Remember that the entity you probably want to act on is `trigger.event().entity`
-/// (which will be the originator of the event), not `trigger.entity()` (the [`WorldAssetRoot`] that the
-/// observer was added to).
+fn snowflake_settings(settings: &mut VoxLoaderSettings) {
+    let texture_pack = TexturePackSettings {
+        ambient_occlusion: Some(AmbientOcclusionSettings::default()),
+        ..default()
+    };
+    settings.texture_mode = VoxelTextureMode::Packed(texture_pack);
+    settings.mesher = VoxelMesher::Beveled;
+}
+
+/// Mark the workstation's voxel model roots as scenery and focus on the screen.
 fn identify_scenery(trigger: On<VoxelInstanceReady>, mut commands: Commands) {
     let Some(name) = &trigger.model_name else {
         return;
@@ -297,4 +303,73 @@ fn focus_camera(
     };
     let target_point = target_xform.transform_point(focal_point.0);
     dof.focal_distance = camera_xform.translation().distance(target_point);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        asset::AssetPlugin, mesh::MeshPlugin, pbr::MaterialPlugin,
+        world_serialization::WorldSerializationPlugin,
+    };
+
+    #[test]
+    fn workstation_and_snowflake_use_separate_settings() {
+        let mut app = App::new();
+        app.register_asset_source(
+            "snowflake",
+            AssetSourceBuilder::platform_default("assets", None),
+        )
+        .add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin::default(),
+            MeshPlugin,
+            MaterialPlugin::<StandardMaterial>::default(),
+            VoxScenePlugin::default(),
+        ))
+        .init_asset::<Image>();
+
+        let server = app.world().resource::<AssetServer>();
+        let workstation = bevy::tasks::block_on(
+            server
+                .load_builder()
+                .with_settings(|settings: &mut VoxLoaderSettings| {
+                    settings.voxel_chunks = Some(VoxelChunks::Editable(16));
+                    settings.texture_mode = VoxelTextureMode::Palette;
+                })
+                .load_untyped_async("study.vox#workstation"),
+        )
+        .unwrap()
+        .typed::<WorldAsset>();
+        let flake = bevy::tasks::block_on(
+            server
+                .load_builder()
+                .with_settings(snowflake_settings)
+                .load_untyped_async("snowflake://study.vox#snowflake@mesh"),
+        )
+        .unwrap()
+        .typed::<Mesh>();
+        let material = bevy::tasks::block_on(
+            server
+                .load_builder()
+                .with_settings(snowflake_settings)
+                .load_untyped_async("snowflake://study.vox#snowflake@material"),
+        )
+        .unwrap()
+        .typed::<StandardMaterial>();
+        app.update();
+        let world = app.world();
+        assert!(
+            world
+                .resource::<Assets<WorldAsset>>()
+                .contains(&workstation)
+        );
+        assert!(world.resource::<Assets<Mesh>>().contains(&flake));
+        assert!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .contains(&material)
+        );
+    }
 }

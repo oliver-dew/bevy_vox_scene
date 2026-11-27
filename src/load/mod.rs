@@ -31,6 +31,8 @@ pub(super) struct LoadedVoxelModel {
     retain_voxel_data: bool,
     mesh_asset_usage: RenderAssetUsages,
     chunked: bool,
+    #[cfg(feature = "modify_voxels")]
+    editable: bool,
     meshes: Vec<LoadedVoxelMesh>,
     has_cloud: bool,
 }
@@ -40,6 +42,38 @@ struct LoadedVoxelMesh {
     mesh_label: String,
     material_label: String,
     bounds: Option<Aabb>,
+}
+
+#[cfg(feature = "modify_voxels")]
+struct LabeledChunkAssets<'a, 'b> {
+    context: &'a mut LoadContext<'b>,
+    model_name: &'a str,
+    next_label: usize,
+}
+
+#[cfg(feature = "modify_voxels")]
+impl LabeledChunkAssets<'_, '_> {
+    fn add<A: bevy::asset::Asset>(&mut self, asset: A) -> bevy::asset::Handle<A> {
+        let label = format!("{}@editable-{}", self.model_name, self.next_label);
+        self.next_label += 1;
+        self.context.add_labeled_asset(label, asset)
+    }
+}
+
+#[cfg(feature = "modify_voxels")]
+impl crate::model::editable_chunks::ChunkAssets for LabeledChunkAssets<'_, '_> {
+    fn mesh(&mut self, mesh: bevy::mesh::Mesh) -> bevy::asset::Handle<bevy::mesh::Mesh> {
+        self.add(mesh)
+    }
+    fn material(
+        &mut self,
+        material: bevy::pbr::StandardMaterial,
+    ) -> bevy::asset::Handle<bevy::pbr::StandardMaterial> {
+        self.add(material)
+    }
+    fn image(&mut self, image: bevy::image::Image) -> bevy::asset::Handle<bevy::image::Image> {
+        self.add(image)
+    }
 }
 
 impl LoadedVoxelModel {
@@ -57,6 +91,16 @@ impl LoadedVoxelModel {
 #[derive(TypePath)]
 pub(super) struct VoxSceneLoader {
     pub(super) global_settings: Option<VoxLoaderSettings>,
+}
+
+/// How a loaded VOX model is split into render chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoxelChunks {
+    /// Static chunks for culling. The edge length in voxels must be positive.
+    Static(u32),
+    /// Editable chunks with automatically retained voxel data. The edge length
+    /// must be positive and the `modify_voxels` feature must be enabled.
+    Editable(u32),
 }
 
 /// Settings for the VoxSceneLoader.
@@ -86,9 +130,9 @@ pub struct VoxLoaderSettings {
     /// collider generation. Defaults to false.
     #[serde(default)]
     pub retain_mesh_data: bool,
-    /// Edge length in voxels for static render chunks. Greedy meshes support this.
+    /// Optional static or editable render chunks. Defaults to a single mesh.
     #[serde(default)]
-    pub chunk_size: Option<NonZeroU32>,
+    pub voxel_chunks: Option<VoxelChunks>,
     /// Surface geometry style.
     #[serde(default)]
     pub mesher: VoxelMesher,
@@ -111,7 +155,7 @@ impl Default for VoxLoaderSettings {
             diffuse_roughness: bake.diffuse_roughness,
             retain_voxel_data: false,
             retain_mesh_data: false,
-            chunk_size: None,
+            voxel_chunks: None,
             mesher: bake.mesher,
             texture_mode: bake.texture_mode,
         }
@@ -186,14 +230,32 @@ impl VoxSceneLoader {
         info!("Loading {}", load_context.path());
         let settings = self.global_settings.clone().unwrap_or(settings.clone());
 
+        let (chunk_size, editable_chunk_size) = match settings.voxel_chunks {
+            Some(VoxelChunks::Static(edge)) => (Some(edge), None),
+            Some(VoxelChunks::Editable(edge)) => (None, Some(edge)),
+            None => (None, None),
+        };
+        let positive_edge = |edge| {
+            NonZeroU32::new(edge).ok_or_else(|| {
+                VoxLoaderError::InvalidAsset(anyhow!("voxel chunk size must be positive"))
+            })
+        };
+        let chunk_size = chunk_size.map(positive_edge).transpose()?;
+        let editable_chunk_size = editable_chunk_size.map(positive_edge).transpose()?;
+        #[cfg(not(feature = "modify_voxels"))]
+        if editable_chunk_size.is_some() {
+            return Err(VoxLoaderError::InvalidAsset(anyhow!(
+                "editable VOX chunks require the modify_voxels feature"
+            )));
+        }
         let bake_settings = VoxBakeSettings::from(&settings);
         let baked_scene = vox_bake::bake_scene_with(&file, &bake_settings, |grid, palette| {
-            crate::model::mesh::bake_render_model(
-                grid,
-                palette,
-                &bake_settings,
-                settings.chunk_size,
-            )
+            if editable_chunk_size.is_some() {
+                Ok(None)
+            } else {
+                crate::model::mesh::bake_render_model(grid, palette, &bake_settings, chunk_size)
+                    .map(Some)
+            }
         })
         .map_err(|error| VoxLoaderError::InvalidAsset(anyhow!(error)))?;
         let palette = VoxelPalette::from_baked(baked_scene.palette.clone());
@@ -206,9 +268,44 @@ impl VoxSceneLoader {
             .into_iter()
             .map(|scene_model| {
                 let name = scene_model.name;
-                let model =
-                    VoxelModel::from_grid(scene_model.grid, VoxBakeSettings::from(&settings));
-                let baked = scene_model.baked;
+                let model = VoxelModel::from_grid(scene_model.grid, bake_settings.clone());
+                let usage = mesh_asset_usage(settings.retain_mesh_data);
+                #[cfg(feature = "modify_voxels")]
+                if let Some(edge) = editable_chunk_size {
+                    let mut model = model;
+                    model
+                        .prepare_editable_chunks(
+                            &palette,
+                            edge,
+                            usage,
+                            &mut LabeledChunkAssets {
+                                context: load_context,
+                                model_name: &name,
+                                next_label: 0,
+                            },
+                        )
+                        .map_err(|error| {
+                            VoxLoaderError::InvalidAsset(anyhow!(
+                                "could not bake editable model {name}: {error}"
+                            ))
+                        })?;
+                    return Ok(LoadedVoxelModel {
+                        mesh_asset_usage: usage,
+                        retain_voxel_data: true,
+                        editable: true,
+                        chunked: false,
+                        meshes: Vec::new(),
+                        has_cloud: false,
+                        model: {
+                            load_context.add_labeled_asset(format!("{name}@model"), model.clone());
+                            model
+                        },
+                        name,
+                    });
+                }
+                let baked = scene_model
+                    .baked
+                    .expect("non-editable models are baked by the scene adapter");
                 let has_cloud = baked.volume.is_some();
                 let mut meshes = Vec::with_capacity(baked.meshes.len());
                 for (index, (translation, atlas)) in baked.meshes.into_iter().enumerate() {
@@ -235,10 +332,7 @@ impl VoxSceneLoader {
                         crate::model::configure_material(&mut material, baked.average_ior, &model);
                         load_context.add_labeled_asset(material_label.clone(), material);
                     }
-                    let mesh = crate::model::mesh::to_bevy_mesh(
-                        atlas.mesh,
-                        mesh_asset_usage(settings.retain_mesh_data),
-                    );
+                    let mesh = crate::model::mesh::to_bevy_mesh(atlas.mesh, usage);
                     let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
                     load_context.add_labeled_asset(mesh_label.clone(), mesh);
                     meshes.push(LoadedVoxelMesh {
@@ -259,17 +353,19 @@ impl VoxSceneLoader {
                         Ok::<_, BevyError>(model.clone())
                     });
                 }
-                LoadedVoxelModel {
+                Ok(LoadedVoxelModel {
                     name,
                     model,
                     retain_voxel_data: settings.retain_voxel_data,
-                    mesh_asset_usage: mesh_asset_usage(settings.retain_mesh_data),
+                    mesh_asset_usage: usage,
                     chunked: baked.chunked,
+                    #[cfg(feature = "modify_voxels")]
+                    editable: false,
                     meshes,
                     has_cloud,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, VoxLoaderError>>()?;
 
         load_context.add_labeled_asset("voxel-palette".to_string(), palette);
         let scene = parse_scene_graph(
@@ -323,6 +419,61 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "modify_voxels")]
+    #[test]
+    fn labeled_model_loads_as_editable_chunks() {
+        use crate::test_support::{load_voxel_scene, setup_app_with_settings};
+        use bevy::{ecs::system::SystemState, math::IVec3};
+
+        let mut app = App::new();
+        setup_app_with_settings(
+            &mut app,
+            VoxLoaderSettings {
+                voxel_chunks: Some(super::VoxelChunks::Editable(2)),
+                ..Default::default()
+            },
+        );
+        let handle = load_voxel_scene(&app, "test.vox#outer-group/inner-group/dice");
+        app.update();
+        let scene = app.world_mut().spawn(WorldAssetRoot(handle)).id();
+        app.update();
+        let world = app.world_mut();
+        let root = world.get::<Children>(scene).unwrap()[0];
+        assert!(world.get::<VoxelModelSource>(root).is_some());
+        assert!(world.get::<StaticVoxelChunks>(root).is_none());
+        assert!(world.get::<Mesh3d>(root).is_none());
+        let children = world.get::<Children>(root).unwrap();
+        assert!(children.len() > 1);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        for &child in children {
+            let handle = &world
+                .get::<MeshMaterial3d<StandardMaterial>>(child)
+                .unwrap()
+                .0;
+            assert!(materials.contains(handle));
+        }
+        let mut state = SystemState::<crate::VoxelModelAssets>::new(world);
+        let mut assets = state.get_mut(world).unwrap();
+        assets
+            .modify(root, crate::VoxelRegionMode::All, |_, _, _| {
+                crate::Voxel::EMPTY
+            })
+            .unwrap();
+        assert_eq!(
+            assets
+                .get_model(root)
+                .unwrap()
+                .get_voxel_at_point(IVec3::ZERO),
+            Ok(crate::Voxel::EMPTY)
+        );
+        app.update();
+        assert!(
+            app.world()
+                .get::<Children>(root)
+                .is_none_or(|children| children.is_empty())
+        );
+    }
+
     #[test]
     fn chunked_labeled_model_spawns_shared_palette_mesh_children() {
         use crate::test_support::{load_voxel_scene, setup_app_with_settings};
@@ -334,7 +485,7 @@ mod tests {
             VoxLoaderSettings {
                 retain_mesh_data: true,
                 retain_voxel_data: true,
-                chunk_size: std::num::NonZeroU32::new(2),
+                voxel_chunks: Some(super::VoxelChunks::Static(2)),
                 texture_mode: vox_bake::VoxelTextureMode::Palette,
                 ..Default::default()
             },

@@ -6,13 +6,14 @@ use bevy::{
     time::common_conditions::on_timer,
 };
 use bevy_vox_scene::{
-    VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelModelAssets, VoxelRegion, VoxelRegionMode,
+    VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelChunks, VoxelModelAssets, VoxelRegion,
+    VoxelRegionMode,
 };
 use rand::Rng;
 use std::{ops::RangeInclusive, time::Duration};
 mod shared;
 use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
-use vox_bake::VoxelTextureMode;
+use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelTextureMode};
 
 fn main() {
     App::new()
@@ -72,7 +73,12 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 .load_builder()
                 .with_settings(|settings: &mut VoxLoaderSettings| {
                     settings.retain_voxel_data = true;
-                    settings.texture_mode = VoxelTextureMode::Palette;
+                    let texture_pack = TexturePackSettings {
+                        ambient_occlusion: Some(AmbientOcclusionSettings::default()),
+                        ..default()
+                    };
+                    settings.texture_mode = VoxelTextureMode::Packed(texture_pack);
+                    settings.voxel_chunks = Some(VoxelChunks::Editable(16));
                 })
                 .load("study.vox"),
         ),

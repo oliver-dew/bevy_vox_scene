@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use bevy::{
     app::{App, PostUpdate},
-    asset::{AssetEvent, Assets, Handle, RenderAssetUsages},
+    asset::{Assets, Handle, RenderAssetUsages, UntypedAssetId, VisitAssetDependencies},
     camera::{
         primitives::{Aabb, MeshAabb},
         visibility::Visibility,
@@ -12,7 +12,6 @@ use bevy::{
         component::Component,
         entity::Entity,
         hierarchy::{ChildOf, Children},
-        message::MessageReader,
         query::With,
         reflect::ReflectComponent,
         schedule::IntoScheduleConfigs,
@@ -27,7 +26,7 @@ use bevy::{
     reflect::Reflect,
     transform::{TransformSystems, components::Transform},
 };
-use vox_bake::{BakedMeshAtlas, BakedPalette, VoxelTextureMode, bake_greedy_chunk};
+use vox_bake::{BakedMeshAtlas, BakedPalette, VoxelTextureMode, bake_model_chunk};
 
 use super::{
     RawVoxel, Voxel, VoxelModel, VoxelModelAssets,
@@ -40,10 +39,13 @@ type ChunkKey = [u32; 3];
 
 #[derive(Component, Clone, Reflect)]
 #[reflect(Component)]
-pub(super) struct EditableChunkRoot;
+pub(crate) struct EditableChunkRoot;
 
 #[derive(Component)]
 struct ChunkMesh(ChunkKey);
+
+#[derive(Component)]
+struct PublishedChunkRevision(u64);
 
 #[derive(Component)]
 struct ChunkCloud;
@@ -66,6 +68,43 @@ pub(super) struct EditableChunks {
     cloud: Option<Handle<Image>>,
     optics: OpticalCounts,
     surfaces: HashMap<ChunkKey, Chunk>,
+    revision: u64,
+}
+
+impl VisitAssetDependencies for EditableChunks {
+    fn visit_dependencies(&self, visit: &mut impl FnMut(UntypedAssetId)) {
+        self.material.visit_dependencies(visit);
+        self.transmission_material.visit_dependencies(visit);
+        self.cloud.visit_dependencies(visit);
+        for chunk in self.surfaces.values() {
+            chunk.mesh.visit_dependencies(visit);
+            chunk.material.visit_dependencies(visit);
+        }
+    }
+}
+
+pub(crate) trait ChunkAssets {
+    fn mesh(&mut self, mesh: Mesh) -> Handle<Mesh>;
+    fn material(&mut self, material: StandardMaterial) -> Handle<StandardMaterial>;
+    fn image(&mut self, image: Image) -> Handle<Image>;
+}
+
+struct RuntimeChunkAssets<'a> {
+    meshes: &'a mut Assets<Mesh>,
+    materials: &'a mut Assets<StandardMaterial>,
+    images: &'a mut Assets<Image>,
+}
+
+impl ChunkAssets for RuntimeChunkAssets<'_> {
+    fn mesh(&mut self, mesh: Mesh) -> Handle<Mesh> {
+        self.meshes.add(mesh)
+    }
+    fn material(&mut self, material: StandardMaterial) -> Handle<StandardMaterial> {
+        self.materials.add(material)
+    }
+    fn image(&mut self, image: Image) -> Handle<Image> {
+        self.images.add(image)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -136,7 +175,7 @@ pub(crate) fn install(app: &mut App) {
 impl super::VoxelSceneAssets<'_, '_> {
     /// Create an editable scene with independently remeshed chunks.
     ///
-    /// Requires greedy meshing. Supports palette and packed textures, including
+    /// Supports greedy and beveled meshing with palette and packed textures, including
     /// packed ambient occlusion, transmissive surfaces, and clouds.
     /// The voxel grid is retained, and Bevy publishes chunk children in PostUpdate.
     pub fn create_editable_chunked_scene(
@@ -147,107 +186,27 @@ impl super::VoxelSceneAssets<'_, '_> {
         retain_mesh_data: bool,
     ) -> Result<Handle<bevy::world_serialization::WorldAsset>, super::CreateVoxelSceneError> {
         use bevy::{ecs::world::World, world_serialization::WorldAsset};
-        use vox_bake::VoxelMesher;
 
         let assets = &mut self.model_assets;
         let palette = assets
             .palettes
             .get(&palette_handle)
             .ok_or(super::CreateVoxelSceneError::PaletteUnavailable)?;
-        if model.bake_settings.mesher != VoxelMesher::Greedy {
-            return Err(super::CreateVoxelSceneError::UnsupportedEditableChunks);
-        }
         let usage = super::VoxelSceneSettings {
             retain_mesh_data,
             ..Default::default()
         }
         .mesh_asset_usage();
-        let has_transmission = palette
-            .baked
-            .indices_of_refraction
-            .iter()
-            .any(Option::is_some);
-        let has_cloud = palette.baked.density_for_voxel.iter().any(Option::is_some);
-        let mut optics = OpticalCounts::default();
-        if has_transmission || has_cloud {
-            for &voxel in &model.grid.voxels {
-                let (ior, density) = optical_values(&palette.baked, voxel);
-                optics.add(ior, density);
-            }
-        }
-        let cloud = (optics.cloud_count != 0).then(|| {
-            let [nx, ny, nz] = model.grid.model_dimensions;
-            let pad = model.grid.padding / 2;
-            let mut densities = Vec::with_capacity(model.grid.voxels.len());
-            for z in 0..nz {
-                for y in 0..ny {
-                    let offset = model.grid.linearize([pad, y + pad, z + pad]);
-                    densities.extend(
-                        model.grid.voxels[offset..offset + nx as usize]
-                            .iter()
-                            .map(|&voxel| optical_values(&palette.baked, voxel).1),
-                    );
-                }
-            }
-            assets
-                .images
-                .add(cloud_image(model.grid.model_dimensions, densities))
-        });
-        let (material, transmission_material) =
-            if model.bake_settings.texture_mode == VoxelTextureMode::Palette {
-                let mut material =
-                    palette.create_editable_palette_material(|_, image| assets.images.add(image));
-                let transmission_material = has_transmission.then(|| {
-                    let mut transmissive = material.clone();
-                    let ior = optics.average_ior().unwrap_or(transmissive.ior);
-                    super::configure_material(&mut transmissive, Some(ior), &model);
-                    assets.materials.add(transmissive)
-                });
-                super::configure_material(&mut material, None, &model);
-                (Some(assets.materials.add(material)), transmission_material)
-            } else {
-                (None, None)
-            };
-        let mut chunks = EditableChunks {
-            edge: chunk_size,
+        model.prepare_editable_chunks(
+            palette,
+            chunk_size,
             usage,
-            material,
-            transmission_material,
-            cloud,
-            optics,
-            surfaces: HashMap::default(),
-        };
-        let [nx, ny, nz] = model
-            .grid
-            .model_dimensions
-            .map(|axis| axis.div_ceil(chunk_size.get()));
-        for z in 0..nz {
-            for y in 0..ny {
-                for x in 0..nx {
-                    let key = [x, y, z];
-                    let surface = bake_greedy_chunk(
-                        &model.grid,
-                        &palette.baked,
-                        &model.bake_settings,
-                        chunk_size,
-                        key,
-                    )?;
-                    if let Some((translation, atlas)) = surface {
-                        let chunk = chunks.create_chunk(
-                            &model,
-                            palette,
-                            translation,
-                            atlas,
-                            &mut assets.meshes,
-                            &mut assets.materials,
-                            &mut assets.images,
-                        );
-                        chunks.surfaces.insert(key, chunk);
-                    }
-                }
-            }
-        }
-        model.editable_chunks = Some(chunks);
+            &mut RuntimeChunkAssets {
+                meshes: &mut assets.meshes,
+                materials: &mut assets.materials,
+                images: &mut assets.images,
+            },
+        )?;
 
         let mut world = World::new();
         world.spawn((
@@ -261,17 +220,103 @@ impl super::VoxelSceneAssets<'_, '_> {
     }
 }
 
+impl VoxelModel {
+    pub(crate) fn prepare_editable_chunks(
+        &mut self,
+        palette: &VoxelPalette,
+        chunk_size: NonZeroU32,
+        usage: RenderAssetUsages,
+        assets: &mut impl ChunkAssets,
+    ) -> Result<(), vox_bake::BakeError> {
+        let has_transmission = palette
+            .baked
+            .indices_of_refraction
+            .iter()
+            .any(Option::is_some);
+        let has_cloud = palette.baked.density_for_voxel.iter().any(Option::is_some);
+        let mut optics = OpticalCounts::default();
+        if has_transmission || has_cloud {
+            for &voxel in &self.grid.voxels {
+                let (ior, density) = optical_values(&palette.baked, voxel);
+                optics.add(ior, density);
+            }
+        }
+        let cloud = (optics.cloud_count != 0).then(|| {
+            let [nx, ny, nz] = self.grid.model_dimensions;
+            let pad = self.grid.padding / 2;
+            let mut densities = Vec::with_capacity(self.grid.voxels.len());
+            for z in 0..nz {
+                for y in 0..ny {
+                    let offset = self.grid.linearize([pad, y + pad, z + pad]);
+                    densities.extend(
+                        self.grid.voxels[offset..offset + nx as usize]
+                            .iter()
+                            .map(|&voxel| optical_values(&palette.baked, voxel).1),
+                    );
+                }
+            }
+            assets.image(cloud_image(self.grid.model_dimensions, densities))
+        });
+        let (material, transmission_material) =
+            if self.bake_settings.texture_mode == VoxelTextureMode::Palette {
+                let mut material =
+                    palette.create_editable_palette_material(|_, image| assets.image(image));
+                let transmission_material = has_transmission.then(|| {
+                    let mut transmissive = material.clone();
+                    let ior = optics.average_ior().unwrap_or(transmissive.ior);
+                    super::configure_material(&mut transmissive, Some(ior), self);
+                    assets.material(transmissive)
+                });
+                super::configure_material(&mut material, None, self);
+                (Some(assets.material(material)), transmission_material)
+            } else {
+                (None, None)
+            };
+        let mut chunks = EditableChunks {
+            edge: chunk_size,
+            usage,
+            material,
+            transmission_material,
+            cloud,
+            optics,
+            surfaces: HashMap::default(),
+            revision: 0,
+        };
+        let [nx, ny, nz] = self
+            .grid
+            .model_dimensions
+            .map(|axis| axis.div_ceil(chunk_size.get()));
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let key = [x, y, z];
+                    let surface = bake_model_chunk(
+                        &self.grid,
+                        &palette.baked,
+                        &self.bake_settings,
+                        chunk_size,
+                        key,
+                    )?;
+                    if let Some((translation, atlas)) = surface {
+                        let chunk = chunks.create_chunk(self, palette, translation, atlas, assets);
+                        chunks.surfaces.insert(key, chunk);
+                    }
+                }
+            }
+        }
+        self.editable_chunks = Some(chunks);
+        Ok(())
+    }
+}
+
 impl EditableChunks {
-    #[allow(clippy::too_many_arguments)]
     fn create_chunk(
         &self,
         model: &VoxelModel,
         palette: &VoxelPalette,
         translation: [f32; 3],
         atlas: BakedMeshAtlas,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
+        assets: &mut impl ChunkAssets,
     ) -> Chunk {
         let transmissive = atlas
             .used_palette_indices
@@ -282,19 +327,19 @@ impl EditableChunks {
             (Some(material), _) => material.clone(),
             (None, _) => {
                 let mut material =
-                    palette.create_atlas_material(&atlas, |_, image| images.add(image));
+                    palette.create_atlas_material(&atlas, |_, image| assets.image(image));
                 super::configure_material(
                     &mut material,
                     self.optics.average_ior().filter(|_| transmissive),
                     model,
                 );
-                materials.add(material)
+                assets.material(material)
             }
         };
         let mesh = super::mesh::to_bevy_mesh(atlas.mesh, self.usage);
         Chunk {
             bounds: mesh.get_aabb().expect("surface has positions"),
-            mesh: meshes.add(mesh),
+            mesh: assets.mesh(mesh),
             transmissive,
             material,
             translation: translation.into(),
@@ -353,6 +398,9 @@ impl VoxelModelAssets<'_, '_> {
         let mut density_patch = Vec::new();
         let mut optics = chunks.optics.clone();
         let ao = model.bake_settings.texture_mode.baked_ambient_occlusion();
+        let bevel = u32::from(
+            model.bake_settings.mesher == vox_bake::VoxelMesher::Beveled && model.padding() >= 2,
+        );
         for z in region.origin.z..end.z {
             for y in region.origin.y..end.y {
                 for x in region.origin.x..end.x {
@@ -377,7 +425,15 @@ impl VoxelModelAssets<'_, '_> {
                         if let Some(ao) = ao
                             && old_occupied != new_occupied
                         {
-                            invalidate_ao_chunks(xyz, size, edge, ao.depth as u32, &mut dirty);
+                            invalidate_nearby_chunks(
+                                xyz,
+                                size,
+                                edge,
+                                ao.depth as u32 + bevel,
+                                &mut dirty,
+                            );
+                        } else if bevel != 0 && (old_occupied || new_occupied) {
+                            invalidate_nearby_chunks(xyz, size, edge, bevel, &mut dirty);
                         } else if old_occupied || new_occupied {
                             invalidate_chunks(xyz, size, edge, &mut dirty);
                         }
@@ -397,7 +453,7 @@ impl VoxelModelAssets<'_, '_> {
         let baked = dirty
             .into_iter()
             .map(|key| {
-                bake_greedy_chunk(&model.grid, &palette.baked, &model.bake_settings, edge, key)
+                bake_model_chunk(&model.grid, &palette.baked, &model.bake_settings, edge, key)
                     .map(|surface| (key, surface))
             })
             .collect::<Result<Vec<_>, _>>();
@@ -449,15 +505,18 @@ impl VoxelModelAssets<'_, '_> {
                     palette,
                     translation,
                     atlas,
-                    &mut self.meshes,
-                    &mut self.materials,
-                    &mut self.images,
+                    &mut RuntimeChunkAssets {
+                        meshes: &mut self.meshes,
+                        materials: &mut self.materials,
+                        images: &mut self.images,
+                    },
                 );
                 chunks.surfaces.insert(key, chunk);
             } else {
                 chunks.surfaces.remove(&key);
             }
         }
+        chunks.revision = chunks.revision.wrapping_add(1);
         model.editable_chunks = Some(chunks);
         Ok(())
     }
@@ -481,14 +540,14 @@ fn invalidate_chunks(xyz: [u32; 3], size: [u32; 3], edge: u32, dirty: &mut HashS
     }
 }
 
-fn invalidate_ao_chunks(
+fn invalidate_nearby_chunks(
     point: [u32; 3],
     size: [u32; 3],
     edge: u32,
     depth: u32,
     dirty: &mut HashSet<ChunkKey>,
 ) {
-    // The stencil fits inside this box, including diagonal neighbours.
+    // Bevel contours and AO samples can cross diagonal seams.
     let min = point.map(|axis| axis.saturating_sub(depth) / edge);
     let max: [u32; 3] =
         std::array::from_fn(|axis| point[axis].saturating_add(depth).min(size[axis] - 1) / edge);
@@ -509,32 +568,27 @@ fn sync_chunk_children(
             Ref<VoxelModelSource>,
             Option<&Children>,
             Option<&VoxelCloudSource>,
+            Option<&PublishedChunkRevision>,
         ),
         With<EditableChunkRoot>,
     >,
     clouds: Query<(), With<ChunkCloud>>,
     children: Query<(&ChunkMesh, &Mesh3d)>,
     models: Res<Assets<VoxelModel>>,
-    mut events: MessageReader<AssetEvent<VoxelModel>>,
 ) {
-    let changed: HashSet<_> = events
-        .read()
-        .filter_map(|event| match event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
-
-    for (root, source, descendants, current_cloud) in &roots {
-        if !source.is_changed() && !changed.contains(&source.0.id()) {
-            continue;
-        }
+    for (root, source, descendants, current_cloud, published) in &roots {
         let Some(model) = models.get(&source.0) else {
             continue;
         };
         let Some(chunks) = &model.editable_chunks else {
             continue;
         };
+        if !source.is_changed() && published.is_some_and(|revision| revision.0 == chunks.revision) {
+            continue;
+        }
+        commands
+            .entity(root)
+            .insert(PublishedChunkRevision(chunks.revision));
         if current_cloud.map(|cloud| &cloud.0) != chunks.cloud.as_ref() {
             for child in descendants.into_iter().flatten() {
                 if clouds.contains(*child) {
@@ -599,7 +653,16 @@ mod tests {
     use bevy::{ecs::system::SystemState, math::UVec3, world_serialization::WorldAssetRoot};
 
     #[test]
+    fn editing_an_occluder_updates_beveled_chunks() {
+        check_occluder_edit(vox_bake::VoxelMesher::Beveled);
+    }
+
+    #[test]
     fn editing_an_occluder_rebakes_ao_across_an_empty_chunk() {
+        check_occluder_edit(vox_bake::VoxelMesher::Greedy);
+    }
+
+    fn check_occluder_edit(mesher: vox_bake::VoxelMesher) {
         let mut app = App::new();
         crate::test_support::setup_app(&mut app);
         let world = app.world_mut();
@@ -612,6 +675,7 @@ mod tests {
         let mut model = VoxelModel::new(
             UVec3::new(8, 4, 4),
             crate::VoxBakeSettings {
+                mesher,
                 texture_mode: VoxelTextureMode::Packed(crate::TexturePackSettings {
                     ambient_occlusion: Some(crate::AmbientOcclusionSettings {
                         depth: 3,

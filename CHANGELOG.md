@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.24
+
+Two new features:
+
+### 1. Bevelled meshes
+
+Bevel the edges of voxel meshes to create an effect similar to the Marching Cubes algorithm, but still allowing for flat areas to be efficiently represented with greedy rectangles. Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, or pass `--beveled` to `vox-to-gltf`. Exposed edges and corners wil be champfered by half a voxel. Bevels use the same PBR textures in both packed and palette modes. Models baked with outer faces disabled use square edges so they can meet adjacent tiles.
+
+### 2. Chunking
+Chunking supports two use cases:
+
+- Static chunking allows bevy to cull parts of a mesh more effectively. Set `voxel_chunks: Some(VoxelChunks::Static(32))` in `VoxLoaderSettings` for chunks up to 32 voxels per axis, or use `VoxelSceneSettings::chunk_size` when calling `VoxelSceneAssets::create_scene`.
+- Editable chunks allow for much more efficient modification of large meshes. Set `voxel_chunks: Some(VoxelChunks::Editable(16))` in `VoxLoaderSettings` to load `.vox` models as editable chunks, or call `VoxelSceneAssets::create_editable_chunked_scene` for generated models. Both retain voxel data automatically and support edits through `VoxelModelAssets::modify`.
+
+Chunking works with both palette and packed texture modes, with the greedy mesher and the new bevelled mesher.
+
+
 ## 0.23
 
 Besides the update to Bevy 0.20, this release includes two big new features, and a lot of ergonomic improvements and fixes:
