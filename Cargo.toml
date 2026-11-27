@@ -44,6 +44,7 @@ default = ["modify_voxels", "generate_voxels", "pbr_transmission_textures"]
 modify_voxels = []
 generate_voxels = []
 pbr_transmission_textures = ["bevy/pbr_transmission_textures"]
+solari = ["bevy/bevy_solari"]
 webgl2 = ["bevy/webgl2"]
 webgpu = []
 export = ["vox_bake/gltf"]
@@ -72,3 +73,9 @@ bevy = { workspace = true, features = ["3d", "dev", "pbr_transmission_textures"]
 rand = "0.9.0"
 libnoise = "1.2"
 rayon = "1.12"
+
+[[example]]
+name = "modify-scene-solari"
+path = "examples/modify-scene-solari.rs"
+doc-scrape-examples = true
+required-features = ["solari"]
