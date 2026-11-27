@@ -11,11 +11,7 @@ use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            VoxScenePlugin,
-            PanOrbitCameraPlugin,
-        ))
+        .add_plugins((DefaultPlugins, VoxScenePlugin, PanOrbitCameraPlugin))
         .register_type::<FogVolume>()
         .add_systems(Startup, setup)
         .add_systems(Update, scroll_fog)

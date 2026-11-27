@@ -5,11 +5,7 @@ use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin,
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .run();
 }

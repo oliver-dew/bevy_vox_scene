@@ -26,12 +26,7 @@ Almost all Magica Voxel material types are supported. Bevy's screen space transm
 
 ## Usage
 
-1. Add the crate using the command line (`cargo add bevy_vox_scene`) or by adding it to `Cargo.toml`:
-
-```toml
-[dependencies]
-bevy_vox_scene = "0.23.0"
-```
+1. Add the crate using the command line (`cargo add bevy_vox_scene`) or by adding it to `Cargo.toml`
 
    Then in code:
 

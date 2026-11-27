@@ -18,11 +18,7 @@ use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 /// Press any key to toggle the fish tank black-light on and off
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin,
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .add_systems(
             Update,

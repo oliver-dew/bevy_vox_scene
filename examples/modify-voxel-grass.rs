@@ -17,11 +17,7 @@ use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelTextureMode};
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin,
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .add_systems(
             Update,

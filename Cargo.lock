@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_vox_processor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "vox_bake",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_vox_scene"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "bevy",
@@ -5800,7 +5800,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vox-to-gltf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "vox_bake",
@@ -5808,7 +5808,7 @@ dependencies = [
 
 [[package]]
 name = "vox_bake"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block-mesh",
  "dot_vox",

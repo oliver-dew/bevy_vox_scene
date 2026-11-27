@@ -1,7 +1,7 @@
 [package]
 name = "vox_bake"
 description = "Engine-independent MagicaVoxel parsing and asset baking"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Utsira/bevy_vox_scene"

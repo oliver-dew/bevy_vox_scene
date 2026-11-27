@@ -24,11 +24,7 @@ struct ExplosionAsset(Handle<WorldAsset>);
 
 fn main() {
     App::new()
-        .add_plugins((
-            DefaultPlugins,
-            VoxScenePlugin,
-            PanOrbitCameraPlugin,
-        ))
+        .add_plugins((DefaultPlugins, VoxScenePlugin, PanOrbitCameraPlugin))
         .add_systems(Startup, (generate_animation, spawn_camera))
         .add_systems(
             Update,

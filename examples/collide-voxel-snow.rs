@@ -42,11 +42,7 @@ fn main() {
             "snowflake",
             AssetSourceBuilder::platform_default("assets", None),
         )
-        .add_plugins((
-            DefaultPlugins,
-            PanOrbitCameraPlugin,
-            VoxScenePlugin,
-        ))
+        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, VoxScenePlugin))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
