@@ -5,11 +5,12 @@ use bevy::{
     color::palettes::tailwind,
     picking::{PickingSystems, mesh_picking::ray_cast::SimplifiedMesh},
     platform::time::Instant,
+    post_process::bloom::Bloom,
     prelude::*,
 };
 use bevy_vox_scene::{
-    SDF, VoxBakeSettings, VoxScenePlugin, Voxel, VoxelModelAssets, VoxelModelInstance,
-    VoxelPalette, VoxelRegion, VoxelRegionMode, VoxelSceneAssets,
+    SDF, VoxBakeSettings, VoxScenePlugin, Voxel, VoxelElement, VoxelModelAssets,
+    VoxelModelInstance, VoxelPalette, VoxelRegion, VoxelRegionMode, VoxelSceneAssets,
 };
 mod shared;
 use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
@@ -114,6 +115,7 @@ fn spawn_camera(mut commands: Commands) {
             brightness: 300.0,
             ..default()
         },
+        Bloom::ANAMORPHIC,
         Transform::from_xyz(2.0, 14.0, 16.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
@@ -132,10 +134,17 @@ fn spawn_voxels(
     mut voxel_assets: VoxelSceneAssets,
     settings: Res<CanvasSettings>,
 ) {
-    let palette = voxel_assets.add_palette(VoxelPalette::from_colors(
+    let palette = voxel_assets.add_palette(VoxelPalette::new(
         vec![
-            tailwind::TEAL_600.into(), // Voxel(1)
-            tailwind::ROSE_600.into(), // Voxel(2)
+            VoxelElement {
+                color: tailwind::TEAL_600.into(),
+                ..default()
+            },
+            VoxelElement {
+                color: tailwind::ROSE_600.into(),
+                emission: 6.0,
+                ..default()
+            },
         ],
         true,
     ));

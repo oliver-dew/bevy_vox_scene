@@ -3,6 +3,20 @@ use bevy::{
     mesh::{Indices, Mesh, VertexAttributeValues},
     render::render_resource::PrimitiveTopology,
 };
+#[cfg(feature = "solari")]
+use bevy::{
+    camera::visibility::InheritedVisibility,
+    ecs::{
+        component::Component,
+        entity::Entity,
+        query::{Added, Changed, Or, With},
+        system::{Commands, Query},
+    },
+    mesh::Mesh3d,
+    prelude::ReflectComponent,
+    reflect::Reflect,
+    solari::scene::RaytracingMesh3d,
+};
 use vox_bake::{BakedMesh, BakedMeshAtlas};
 
 pub(crate) type MeshAtlas = BakedMeshAtlas;
@@ -61,7 +75,53 @@ pub(crate) fn bake_render_model(
     })
 }
 
-pub(crate) fn to_bevy_mesh(mesh: BakedMesh, asset_usage: RenderAssetUsages) -> Mesh {
+pub(crate) fn disable_baked_ambient_occlusion(settings: &mut vox_bake::VoxBakeSettings) -> bool {
+    if let vox_bake::VoxelTextureMode::Packed(pack) = &mut settings.texture_mode {
+        return pack.ambient_occlusion.take().is_some();
+    }
+    false
+}
+
+#[cfg(feature = "solari")]
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+pub(crate) struct SolariVoxelMesh;
+
+#[cfg(feature = "solari")]
+pub(crate) fn sync_solari_voxel_meshes(
+    mut commands: Commands,
+    meshes: Query<
+        (
+            Entity,
+            &Mesh3d,
+            &InheritedVisibility,
+            Option<&RaytracingMesh3d>,
+        ),
+        (
+            With<SolariVoxelMesh>,
+            Or<(
+                Added<SolariVoxelMesh>,
+                Changed<Mesh3d>,
+                Changed<InheritedVisibility>,
+            )>,
+        ),
+    >,
+) {
+    // Solari extracts instances independently of Bevy's raster visibility.
+    for (entity, mesh, visibility, raytracing) in &meshes {
+        if visibility.get() {
+            if raytracing.is_none_or(|raytracing| raytracing.0 != mesh.0) {
+                commands
+                    .entity(entity)
+                    .insert(RaytracingMesh3d(mesh.0.clone()));
+            }
+        } else if raytracing.is_some() {
+            commands.entity(entity).remove::<RaytracingMesh3d>();
+        }
+    }
+}
+
+pub(crate) fn to_bevy_mesh(mesh: BakedMesh, asset_usage: RenderAssetUsages, solari: bool) -> Mesh {
     let mut bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, asset_usage);
     bevy_mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
@@ -79,6 +139,27 @@ pub(crate) fn to_bevy_mesh(mesh: BakedMesh, asset_usage: RenderAssetUsages) -> M
         bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, VertexAttributeValues::Float32x2(uvs));
     }
     bevy_mesh.insert_indices(Indices::U32(mesh.indices));
+    if solari {
+        bevy_mesh.enable_raytracing = true;
+        if let Err(error) = bevy_mesh.generate_tangents() {
+            bevy::log::warn!("Could not generate Solari mesh tangents: {error}");
+            let Some(VertexAttributeValues::Float32x3(normals)) =
+                bevy_mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+            else {
+                unreachable!("voxel meshes use Float32x3 normals");
+            };
+            let tangents: Vec<_> = normals
+                .iter()
+                .map(|&normal| {
+                    bevy::math::Vec3::from(normal)
+                        .any_orthonormal_vector()
+                        .extend(1.0)
+                        .to_array()
+                })
+                .collect();
+            bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        }
+    }
     bevy_mesh
 }
 
@@ -95,7 +176,7 @@ mod tests {
             uv1: Some(vec![[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]]),
             indices: vec![0, 1, 2],
         };
-        let mesh = to_bevy_mesh(baked.clone(), RenderAssetUsages::default());
+        let mesh = to_bevy_mesh(baked.clone(), RenderAssetUsages::default(), false);
 
         assert_eq!(
             mesh.attribute(Mesh::ATTRIBUTE_POSITION),

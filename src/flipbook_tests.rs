@@ -12,6 +12,73 @@ mod tests {
     };
     use flipbook::{FlipbookPlayer, FlipbookRepeatMode, FlipbookSpeed};
 
+    #[cfg(feature = "solari")]
+    use crate::{
+        VoxLoaderSettings, VoxelChunks,
+        test_support::{load_voxel_scene, setup_app},
+    };
+    #[cfg(feature = "solari")]
+    use bevy::{ecs::world::World, mesh::Mesh3d, solari::scene::RaytracingMesh3d};
+
+    #[cfg(feature = "solari")]
+    fn assert_deer_raytracing_frame(world: &World, animation: Entity, active_frame: usize) {
+        let frames = world.get::<Children>(animation).unwrap();
+        assert_eq!(frames.len(), 4);
+        for (index, &frame) in frames.iter().enumerate() {
+            let mut descendants = vec![frame];
+            let mut surfaces = 0;
+            while let Some(entity) = descendants.pop() {
+                if let Some(children) = world.get::<Children>(entity) {
+                    descendants.extend(children.iter().copied());
+                }
+                let Some(mesh) = world.get::<Mesh3d>(entity) else {
+                    continue;
+                };
+                let raytracing = world.get::<RaytracingMesh3d>(entity).map(|mesh| &mesh.0);
+                assert_eq!(raytracing, (index == active_frame).then_some(&mesh.0));
+                surfaces += 1;
+            }
+            assert!(surfaces > 0, "frame {index} must have a surface");
+        }
+    }
+
+    #[cfg(feature = "solari")]
+    #[test]
+    fn loaded_deer_only_raytraces_the_active_frame() {
+        for chunks in [
+            None,
+            Some(VoxelChunks::Static(16)),
+            #[cfg(feature = "modify_voxels")]
+            Some(VoxelChunks::Editable(16)),
+        ] {
+            let mut app = App::new();
+            setup_app(&mut app);
+            let handle = load_voxel_scene(
+                &app,
+                "deer.vox",
+                VoxLoaderSettings {
+                    solari: true,
+                    voxel_chunks: chunks,
+                    texture_mode: crate::VoxelTextureMode::Palette,
+                    ..Default::default()
+                },
+            );
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+            app.update();
+            app.world_mut().spawn(WorldAssetRoot(handle));
+            app.update();
+
+            let animation = animation_entity(&app);
+            assert_deer_raytracing_frame(app.world(), animation, 0);
+            app.world_mut()
+                .entity_mut(animation)
+                .insert(FlipbookSpeed(Duration::from_millis(1)));
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(1)));
+            app.update();
+            assert_deer_raytracing_frame(app.world(), animation, 1);
+        }
+    }
+
     #[derive(Component)]
     struct TaggedAnimationRoot;
 

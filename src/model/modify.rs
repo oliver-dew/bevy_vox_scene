@@ -156,7 +156,7 @@ impl VoxelModelAssets<'_, '_> {
             super::configure_material(&mut material, average_ior, &model);
             let _ = self.meshes.insert(
                 &mesh,
-                super::mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage),
+                super::mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage, model.solari),
             );
 
             if let Some(material_handle) = &material_handle {

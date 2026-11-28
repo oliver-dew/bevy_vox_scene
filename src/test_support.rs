@@ -40,6 +40,8 @@ pub(crate) fn load_voxel_scene(
 }
 
 pub(crate) fn setup_app(app: &mut App) {
+    #[cfg(feature = "solari")]
+    app.add_plugins(bevy::camera::visibility::VisibilityPlugin);
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),

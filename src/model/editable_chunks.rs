@@ -26,6 +26,8 @@ use bevy::{
     reflect::Reflect,
     transform::{TransformSystems, components::Transform},
 };
+#[cfg(feature = "generate_voxels")]
+use bevy::{ecs::world::World, world_serialization::WorldAsset};
 use vox_bake::{BakedMeshAtlas, BakedPalette, VoxelTextureMode, bake_model_chunk};
 
 use super::{
@@ -180,23 +182,41 @@ impl super::VoxelSceneAssets<'_, '_> {
     /// The voxel grid is retained, and Bevy publishes chunk children in PostUpdate.
     pub fn create_editable_chunked_scene(
         &mut self,
-        mut model: VoxelModel,
+        model: VoxelModel,
         palette_handle: Handle<VoxelPalette>,
         chunk_size: NonZeroU32,
         retain_mesh_data: bool,
-    ) -> Result<Handle<bevy::world_serialization::WorldAsset>, super::CreateVoxelSceneError> {
-        use bevy::{ecs::world::World, world_serialization::WorldAsset};
+    ) -> Result<Handle<WorldAsset>, super::CreateVoxelSceneError> {
+        self.create_editable_chunked_scene_with_settings(
+            model,
+            palette_handle,
+            super::VoxelSceneSettings {
+                chunk_size: Some(chunk_size),
+                retain_mesh_data,
+                ..Default::default()
+            },
+        )
+    }
 
+    /// Create editable chunks with the mesh retention and Solari options from
+    /// `settings`. Voxel data is always retained. Set `settings.chunk_size` to
+    /// the desired chunk edge length.
+    pub fn create_editable_chunked_scene_with_settings(
+        &mut self,
+        mut model: VoxelModel,
+        palette_handle: Handle<VoxelPalette>,
+        settings: super::VoxelSceneSettings,
+    ) -> Result<Handle<WorldAsset>, super::CreateVoxelSceneError> {
+        let chunk_size = settings
+            .chunk_size
+            .ok_or(super::CreateVoxelSceneError::MissingEditableChunkSize)?;
+        settings.prepare_models(std::slice::from_mut(&mut model))?;
         let assets = &mut self.model_assets;
         let palette = assets
             .palettes
             .get(&palette_handle)
             .ok_or(super::CreateVoxelSceneError::PaletteUnavailable)?;
-        let usage = super::VoxelSceneSettings {
-            retain_mesh_data,
-            ..Default::default()
-        }
-        .mesh_asset_usage();
+        let usage = settings.mesh_asset_usage();
         model.prepare_editable_chunks(
             palette,
             chunk_size,
@@ -336,7 +356,7 @@ impl EditableChunks {
                 assets.material(material)
             }
         };
-        let mesh = super::mesh::to_bevy_mesh(atlas.mesh, self.usage);
+        let mesh = super::mesh::to_bevy_mesh(atlas.mesh, self.usage, model.solari);
         Chunk {
             bounds: mesh.get_aabb().expect("surface has positions"),
             mesh: assets.mesh(mesh),
@@ -633,7 +653,8 @@ fn sync_chunk_children(
         }
         for (&key, chunk) in &chunks.surfaces {
             if !present.contains(&key) {
-                commands.spawn((
+                #[allow(unused_mut, unused_variables)]
+                let mut child = commands.spawn((
                     ChildOf(root),
                     ChunkMesh(key),
                     Mesh3d(chunk.mesh.clone()),
@@ -642,6 +663,10 @@ fn sync_chunk_children(
                     Visibility::Inherited,
                     chunk.bounds,
                 ));
+                #[cfg(feature = "solari")]
+                if model.solari {
+                    child.insert(super::mesh::SolariVoxelMesh);
+                }
             }
         }
     }

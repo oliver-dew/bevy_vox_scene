@@ -44,7 +44,8 @@ default = ["modify_voxels", "generate_voxels", "pbr_transmission_textures"]
 modify_voxels = []
 generate_voxels = []
 pbr_transmission_textures = ["bevy/pbr_transmission_textures"]
-solari = ["bevy/bevy_solari"]
+# Solari's DFG LUT uses zstd-compressed KTX2.
+solari = ["bevy/bevy_solari", "bevy/zstd_rust"]
 webgl2 = ["bevy/webgl2"]
 webgpu = []
 export = ["vox_bake/gltf"]
@@ -76,6 +77,30 @@ rayon = "1.12"
 
 [[example]]
 name = "modify-scene-solari"
-path = "examples/modify-scene-solari.rs"
+path = "examples/solari/modify-scene-solari.rs"
+doc-scrape-examples = true
+required-features = ["solari"]
+
+[[example]]
+name = "collide-voxel-snow-solari"
+path = "examples/solari/collide-voxel-snow-solari.rs"
+doc-scrape-examples = true
+required-features = ["solari"]
+
+[[example]]
+name = "transmission-scene-solari"
+path = "examples/solari/transmission-scene-solari.rs"
+doc-scrape-examples = true
+required-features = ["solari"]
+
+[[example]]
+name = "picking-solari"
+path = "examples/solari/picking-solari.rs"
+doc-scrape-examples = true
+required-features = ["solari"]
+
+[[example]]
+name = "animation-scene-solari"
+path = "examples/solari/animation-scene-solari.rs"
 doc-scrape-examples = true
 required-features = ["solari"]

@@ -382,12 +382,20 @@ fn attach_model(
                     Transform::from_translation(surface.translation.into()),
                     Visibility::Inherited,
                 ));
+                #[cfg(feature = "solari")]
+                if model.model.solari {
+                    child.insert(crate::model::mesh::SolariVoxelMesh);
+                }
                 if let Some(bounds) = surface.bounds {
                     child.insert(bounds);
                 }
             });
         } else {
             entity.insert(render);
+            #[cfg(feature = "solari")]
+            if model.model.solari {
+                entity.insert(crate::model::mesh::SolariVoxelMesh);
+            }
         }
     }
     if model.has_cloud {

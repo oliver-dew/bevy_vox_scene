@@ -138,6 +138,10 @@ pub struct VoxLoaderSettings {
     /// palette atlases use less texture memory. Both modes create per-model materials.
     #[serde(default)]
     pub texture_mode: VoxelTextureMode,
+    /// Prepare surface meshes for Solari and register them for ray tracing.
+    /// Requires the `solari` Cargo feature and disables baked ambient occlusion.
+    #[serde(default)]
+    pub solari: bool,
 }
 
 impl Default for VoxLoaderSettings {
@@ -156,6 +160,7 @@ impl Default for VoxLoaderSettings {
             voxel_chunks: None,
             mesher: bake.mesher,
             texture_mode: bake.texture_mode,
+            solari: false,
         }
     }
 }
@@ -245,7 +250,20 @@ impl VoxSceneLoader {
                 "editable VOX chunks require the modify_voxels feature"
             )));
         }
-        let bake_settings = VoxBakeSettings::from(settings);
+        if settings.solari && !cfg!(feature = "solari") {
+            return Err(VoxLoaderError::InvalidAsset(anyhow!(
+                "VoxLoaderSettings::solari requires the solari Cargo feature"
+            )));
+        }
+        let mut bake_settings = VoxBakeSettings::from(settings);
+        if settings.solari
+            && crate::model::mesh::disable_baked_ambient_occlusion(&mut bake_settings)
+        {
+            bevy::log::warn!(
+                "Baked ambient occlusion is unsupported with Solari and will be disabled for {}",
+                load_context.path()
+            );
+        }
         let baked_scene = vox_bake::bake_scene_with(&file, &bake_settings, |grid, palette| {
             if editable_chunk_size.is_some() {
                 Ok(None)
@@ -265,7 +283,8 @@ impl VoxSceneLoader {
             .into_iter()
             .map(|scene_model| {
                 let name = scene_model.name;
-                let model = VoxelModel::from_grid(scene_model.grid, bake_settings.clone());
+                let mut model = VoxelModel::from_grid(scene_model.grid, bake_settings.clone());
+                model.solari = settings.solari;
                 let usage = mesh_asset_usage(settings.retain_mesh_data);
                 #[cfg(feature = "modify_voxels")]
                 if let Some(edge) = editable_chunk_size {
@@ -329,7 +348,7 @@ impl VoxSceneLoader {
                         crate::model::configure_material(&mut material, baked.average_ior, &model);
                         load_context.add_labeled_asset(material_label.clone(), material);
                     }
-                    let mesh = crate::model::mesh::to_bevy_mesh(atlas.mesh, usage);
+                    let mesh = crate::model::mesh::to_bevy_mesh(atlas.mesh, usage, model.solari);
                     let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
                     load_context.add_labeled_asset(mesh_label.clone(), mesh);
                     meshes.push(LoadedVoxelMesh {
@@ -384,18 +403,29 @@ mod tests {
     use bevy::{
         app::App,
         asset::{AssetServer, Assets, LoadState},
+        camera::primitives::MeshAabb,
         ecs::{hierarchy::Children, name::Name},
         light::FogVolume,
+        mesh::Mesh,
         pbr::{MeshMaterial3d, StandardMaterial},
         platform::collections::HashSet,
         prelude::{Add, Mesh3d, On, Query},
+        transform::components::Transform,
         world_serialization::{WorldAsset, WorldAssetRoot},
     };
+
+    #[cfg(feature = "modify_voxels")]
+    use bevy::{ecs::system::SystemState, math::IVec3};
+    #[cfg(feature = "solari")]
+    use bevy::{mesh::Indices, solari::scene::RaytracingMesh3d};
+    #[cfg(feature = "solari")]
+    use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelTextureMode};
 
     use super::VoxLoaderSettings;
     use crate::{
         StaticVoxelChunks, VoxelCloudSource, VoxelLayer, VoxelModel, VoxelModelInstance,
-        VoxelModelSource, test_support::setup_and_load_voxel_scene,
+        VoxelModelSource,
+        test_support::{load_voxel_scene, setup_and_load_voxel_scene, setup_app},
     };
 
     #[test]
@@ -416,12 +446,94 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "solari")]
+    #[test]
+    fn solari_loads_meshes_without_baked_ambient_occlusion() {
+        for chunks in [
+            None,
+            Some(super::VoxelChunks::Static(2)),
+            #[cfg(feature = "modify_voxels")]
+            Some(super::VoxelChunks::Editable(2)),
+        ] {
+            let mut app = App::new();
+            setup_app(&mut app);
+            let handle = load_voxel_scene(
+                &app,
+                "test.vox#outer-group/inner-group/dice",
+                VoxLoaderSettings {
+                    solari: true,
+                    retain_voxel_data: true,
+                    voxel_chunks: chunks,
+                    texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
+                        ambient_occlusion: Some(AmbientOcclusionSettings {
+                            depth: 4,
+                            intensity: 1.0,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            app.update();
+            let scene = app.world_mut().spawn(WorldAssetRoot(handle)).id();
+            app.update();
+
+            #[cfg(feature = "modify_voxels")]
+            if !matches!(chunks, Some(super::VoxelChunks::Static(_))) {
+                let world = app.world_mut();
+                let root = world.get::<Children>(scene).unwrap()[0];
+                let mut state =
+                    bevy::ecs::system::SystemState::<crate::VoxelModelAssets>::new(world);
+                state
+                    .get_mut(world)
+                    .unwrap()
+                    .modify(root, crate::VoxelRegionMode::All, |point, voxel, _| {
+                        if point.x == 0 {
+                            crate::Voxel::EMPTY
+                        } else {
+                            voxel.clone()
+                        }
+                    })
+                    .unwrap();
+                app.update();
+            }
+            #[cfg(not(feature = "modify_voxels"))]
+            let _ = scene;
+
+            let world = app.world_mut();
+            let mut query = world.query::<(
+                &Mesh3d,
+                Option<&RaytracingMesh3d>,
+                bevy::ecs::query::Has<bevy::render::sync_world::SyncToRenderWorld>,
+                &MeshMaterial3d<StandardMaterial>,
+            )>();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let materials = world.resource::<Assets<StandardMaterial>>();
+            let mut surfaces = 0;
+            for (raster, raytracing, synced, material) in query.iter(world) {
+                assert!(synced);
+                assert_eq!(raytracing.unwrap().0, raster.0);
+                let mesh = meshes.get(&raster.0).unwrap();
+                assert!(mesh.enable_raytracing);
+                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+                assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+                assert!(matches!(mesh.indices(), Some(Indices::U32(_))));
+                assert!(
+                    materials
+                        .get(&material.0)
+                        .unwrap()
+                        .occlusion_texture
+                        .is_none()
+                );
+                surfaces += 1;
+            }
+            assert!(surfaces > 0);
+        }
+    }
+
     #[cfg(feature = "modify_voxels")]
     #[test]
     fn labeled_model_loads_as_editable_chunks() {
-        use crate::test_support::{load_voxel_scene, setup_app};
-        use bevy::{ecs::system::SystemState, math::IVec3};
-
         let mut app = App::new();
         setup_app(&mut app);
         let handle = load_voxel_scene(
@@ -474,9 +586,6 @@ mod tests {
 
     #[test]
     fn chunked_labeled_model_spawns_shared_palette_mesh_children() {
-        use crate::test_support::{load_voxel_scene, setup_app};
-        use bevy::{camera::primitives::MeshAabb, mesh::Mesh, transform::components::Transform};
-
         let mut app = App::new();
         setup_app(&mut app);
         let handle = load_voxel_scene(

@@ -17,8 +17,12 @@ use bevy::{
 };
 #[cfg(feature = "generate_voxels")]
 use bevy::{
-    asset::Handle, camera::visibility::Visibility, ecs::world::World, light::FogVolume,
-    transform::components::Transform, world_serialization::WorldAsset,
+    asset::Handle,
+    camera::{primitives::MeshAabb, visibility::Visibility},
+    ecs::world::World,
+    light::FogVolume,
+    transform::components::Transform,
+    world_serialization::WorldAsset,
 };
 use bevy::{
     asset::{Asset, RenderAssetUsages},
@@ -54,6 +58,7 @@ mod voxel;
 pub struct VoxelModel {
     pub(crate) grid: VoxelGrid,
     pub(crate) bake_settings: VoxBakeSettings,
+    pub(crate) solari: bool,
     #[cfg(feature = "modify_voxels")]
     #[dependency]
     editable_chunks: Option<editable_chunks::EditableChunks>,
@@ -71,6 +76,7 @@ impl VoxelModel {
         Self {
             grid: VoxelGrid::empty(size.into(), settings.mesh_outer_faces),
             bake_settings: settings,
+            solari: false,
             #[cfg(feature = "modify_voxels")]
             editable_chunks: None,
         }
@@ -80,6 +86,7 @@ impl VoxelModel {
         Self {
             grid,
             bake_settings,
+            solari: false,
             #[cfg(feature = "modify_voxels")]
             editable_chunks: None,
         }
@@ -137,16 +144,23 @@ pub enum CreateVoxelSceneError {
     /// The animation contained no frames.
     #[error("voxel animation requires at least one frame")]
     EmptyAnimation,
+    /// Editable chunks require an explicit edge length in the scene settings.
+    #[cfg(feature = "modify_voxels")]
+    #[error("editable voxel chunks require VoxelSceneSettings::chunk_size")]
+    MissingEditableChunkSize,
     /// Reserved for mesher configurations that cannot be used with editable chunks.
     #[cfg(feature = "modify_voxels")]
     #[error("this mesher configuration does not support editable chunks")]
     UnsupportedEditableChunks,
+    /// Solari was requested without the corresponding Cargo feature.
+    #[error("VoxelSceneSettings::solari requires the solari Cargo feature")]
+    SolariFeatureRequired,
     /// Baking a voxel model failed.
     #[error(transparent)]
     Bake(#[from] BakeError),
 }
 
-/// Runtime data-retention settings for a generated voxel scene or animation.
+/// Settings for a generated voxel scene or animation.
 #[cfg(feature = "generate_voxels")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VoxelSceneSettings {
@@ -155,13 +169,35 @@ pub struct VoxelSceneSettings {
     /// Whether generated mesh data is retained for CPU-side use, such as mesh picking or
     /// collider generation.
     pub retain_mesh_data: bool,
-    /// Edge length in voxels for static chunks created by `create_scene`.
-    /// Supports greedy and beveled meshes.
+    /// Chunk edge length in voxels. Optional for `create_scene` and required
+    /// for `create_editable_chunked_scene_with_settings`.
     pub chunk_size: Option<std::num::NonZeroU32>,
+    /// Prepare surface meshes for Solari. Requires the `solari` Cargo feature
+    /// and disables baked ambient occlusion.
+    pub solari: bool,
 }
 
 #[cfg(feature = "generate_voxels")]
 impl VoxelSceneSettings {
+    fn prepare_models(self, models: &mut [VoxelModel]) -> Result<(), CreateVoxelSceneError> {
+        if self.solari && !cfg!(feature = "solari") {
+            return Err(CreateVoxelSceneError::SolariFeatureRequired);
+        }
+        let mut disabled_ao = false;
+        for model in models {
+            model.solari = self.solari;
+            if self.solari {
+                disabled_ao |= mesh::disable_baked_ambient_occlusion(&mut model.bake_settings);
+            }
+        }
+        if disabled_ao {
+            bevy::log::warn!(
+                "Baked ambient occlusion is unsupported with Solari and will be disabled for the generated voxel scene"
+            );
+        }
+        Ok(())
+    }
+
     fn mesh_asset_usage(self) -> RenderAssetUsages {
         if self.retain_mesh_data {
             RenderAssetUsages::default()
@@ -216,12 +252,11 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
     /// Create a voxel scene from supplied voxel data.
     pub fn create_scene(
         &mut self,
-        model: VoxelModel,
+        mut model: VoxelModel,
         palette_handle: Handle<VoxelPalette>,
         settings: VoxelSceneSettings,
     ) -> Result<Handle<WorldAsset>, CreateVoxelSceneError> {
-        use bevy::camera::primitives::MeshAabb;
-
+        settings.prepare_models(std::slice::from_mut(&mut model))?;
         let mesh_asset_usage = settings.mesh_asset_usage();
         let palette = self
             .model_assets
@@ -251,7 +286,7 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
                     handle
                 }
             };
-            let mesh = mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage);
+            let mesh = mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage, settings.solari);
             let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
             let mesh = self.model_assets.meshes.add(mesh);
             render_meshes.push((translation, Mesh3d(mesh), MeshMaterial3d(material), bounds));
@@ -288,12 +323,20 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
                         Transform::from_translation(translation.into()),
                         Visibility::Inherited,
                     ));
+                    #[cfg(feature = "solari")]
+                    if settings.solari {
+                        child.insert(mesh::SolariVoxelMesh);
+                    }
                     if let Some(bounds) = bounds {
                         child.insert(bounds);
                     }
                 });
             } else {
                 root.insert(render);
+                #[cfg(feature = "solari")]
+                if settings.solari {
+                    root.insert(mesh::SolariVoxelMesh);
+                }
             }
         }
         if let Some(cloud_image) = cloud_image {
@@ -322,10 +365,11 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
         I: IntoIterator<Item = VoxelModel>,
     {
         let mesh_asset_usage = settings.mesh_asset_usage();
-        let frames: Vec<_> = frames.into_iter().collect();
+        let mut frames: Vec<_> = frames.into_iter().collect();
         if frames.is_empty() {
             return Err(CreateVoxelSceneError::EmptyAnimation);
         }
+        settings.prepare_models(&mut frames)?;
         let palette = self
             .model_assets
             .palettes
@@ -342,10 +386,11 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
                         let mut material = palette.create_atlas_material(&atlas, |_, image| {
                             self.model_assets.images.add(image)
                         });
-                        let mesh_handle = self
-                            .model_assets
-                            .meshes
-                            .add(mesh::to_bevy_mesh(atlas.mesh, mesh_asset_usage));
+                        let mesh_handle = self.model_assets.meshes.add(mesh::to_bevy_mesh(
+                            atlas.mesh,
+                            mesh_asset_usage,
+                            settings.solari,
+                        ));
                         configure_material(&mut material, average_ior, &model);
                         (
                             Some(mesh_handle),
@@ -397,6 +442,10 @@ impl<'w, 's> VoxelSceneAssets<'w, 's> {
                     frame.insert((Mesh3d(mesh_handle), VoxelMeshAssetUsage(mesh_asset_usage)));
                     if let Some(material_handle) = maybe_material_handle {
                         frame.insert(MeshMaterial3d(material_handle));
+                        #[cfg(feature = "solari")]
+                        if settings.solari {
+                            frame.insert(mesh::SolariVoxelMesh);
+                        }
                     }
                 }
                 if let Some(cloud_image) = cloud_image {
@@ -448,12 +497,113 @@ mod tests {
         prelude::Mesh3d,
         world_serialization::WorldAssetRoot,
     };
+    #[cfg(feature = "solari")]
+    use bevy::{camera::visibility::Visibility, solari::scene::RaytracingMesh3d};
+    #[cfg(feature = "solari")]
+    use flipbook::FlipbookFrame;
+    #[cfg(feature = "solari")]
+    use std::num::NonZeroU32;
+    #[cfg(feature = "solari")]
+    use vox_bake::{AmbientOcclusionSettings, TexturePackSettings, VoxelTextureMode};
 
     use crate::{
         CreateVoxelSceneError, SDF, VoxBakeSettings, Voxel, VoxelModel, VoxelModelInstance,
         VoxelModelSource, VoxelPalette, VoxelPaletteSource, VoxelSceneAssets, VoxelSceneSettings,
         test_support::setup_app,
     };
+
+    #[cfg(feature = "solari")]
+    #[test]
+    fn generated_solari_scenes_and_active_animation_frame_use_raytracing_meshes() {
+        let mut app = App::new();
+        setup_app(&mut app);
+        let model = SDF::cuboid(Vec3::splat(2.0)).voxelize(
+            UVec3::splat(6),
+            VoxBakeSettings {
+                texture_mode: VoxelTextureMode::Packed(TexturePackSettings {
+                    ambient_occlusion: Some(AmbientOcclusionSettings {
+                        depth: 4,
+                        intensity: 1.0,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Voxel(1),
+        );
+        let settings = VoxelSceneSettings {
+            solari: true,
+            chunk_size: NonZeroU32::new(2),
+            ..Default::default()
+        };
+        let world = app.world_mut();
+        let mut state = SystemState::<VoxelSceneAssets>::new(world);
+        let mut assets = state.get_mut(world).unwrap();
+        let palette = assets.add_palette(VoxelPalette::from_colors(
+            vec![bevy::color::palettes::css::GREEN.into()],
+            true,
+        ));
+        let scene = assets
+            .create_scene(model.clone(), palette.clone(), settings)
+            .unwrap();
+        #[cfg(feature = "modify_voxels")]
+        assert!(matches!(
+            assets.create_editable_chunked_scene_with_settings(
+                model.clone(),
+                palette.clone(),
+                VoxelSceneSettings::default(),
+            ),
+            Err(CreateVoxelSceneError::MissingEditableChunkSize)
+        ));
+        #[cfg(feature = "modify_voxels")]
+        let editable = assets
+            .create_editable_chunked_scene_with_settings(model.clone(), palette.clone(), settings)
+            .unwrap();
+        let animation = assets
+            .create_animation([model.clone(), model], palette, settings)
+            .unwrap();
+        world.spawn(WorldAssetRoot(scene));
+        #[cfg(feature = "modify_voxels")]
+        world.spawn(WorldAssetRoot(editable));
+        world.spawn(WorldAssetRoot(animation));
+        app.update();
+
+        let world = app.world_mut();
+        let mut query = world.query::<(
+            bevy::prelude::Entity,
+            &Mesh3d,
+            Option<&RaytracingMesh3d>,
+            Option<&FlipbookFrame>,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut frames = [None; 2];
+        let mut scene_meshes = 0;
+        for (entity, raster, raytracing, frame) in query.iter(world) {
+            let mesh = meshes.get(&raster.0).unwrap();
+            assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+            assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+            if let Some(frame) = frame {
+                frames[frame.0] = Some(entity);
+                assert_eq!(raytracing.is_some(), frame.0 == 0);
+            } else {
+                scene_meshes += 1;
+            }
+            if frame.is_none_or(|frame| frame.0 == 0) {
+                assert_eq!(raytracing.unwrap().0, raster.0);
+            }
+        }
+        assert!(scene_meshes > 1);
+        let [first, second] = frames.map(Option::unwrap);
+        world.entity_mut(first).insert(Visibility::Hidden);
+        world.entity_mut(second).insert(Visibility::Inherited);
+        app.update();
+        let world = app.world();
+        assert!(world.get::<RaytracingMesh3d>(first).is_none());
+        assert_eq!(
+            world.get::<RaytracingMesh3d>(second).unwrap().0,
+            world.get::<Mesh3d>(second).unwrap().0
+        );
+    }
 
     #[cfg(feature = "generate_voxels")]
     #[test]

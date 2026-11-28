@@ -11,6 +11,7 @@ use bevy::{
         effect_stack::ChromaticAberration,
     },
     prelude::*,
+    render::view::NoIndirectDrawing,
     time::common_conditions::on_timer,
     world_serialization::WorldInstanceReady,
 };
@@ -86,6 +87,7 @@ fn setup(
             intensity: 0.02,
             ..default()
         },
+        NoIndirectDrawing,
     ));
     commands.spawn(Atmosphere::earth(
         scattering_mediums.add(ScatteringMedium::default()),

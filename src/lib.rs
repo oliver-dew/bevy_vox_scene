@@ -57,6 +57,11 @@ use bevy::{
 #[cfg(feature = "export")]
 mod export;
 mod flipbook_tests;
+#[cfg(feature = "solari")]
+use bevy::{
+    app::PostUpdate, camera::visibility::VisibilitySystems, ecs::schedule::IntoScheduleConfigs,
+};
+
 mod load;
 mod model;
 mod observers;
@@ -121,6 +126,15 @@ impl Plugin for VoxScenePlugin {
             .register_type::<VoxelMeshAssetUsage>()
             .register_asset_loader(VoxSceneLoader)
             .add_observer(observers::on_voxel_scene_ready);
+        #[cfg(feature = "solari")]
+        {
+            app.register_type::<model::mesh::SolariVoxelMesh>()
+                .add_systems(
+                    PostUpdate,
+                    model::mesh::sync_solari_voxel_meshes
+                        .after(VisibilitySystems::VisibilityPropagate),
+                );
+        }
         #[cfg(feature = "modify_voxels")]
         model::editable_chunks::install(app);
     }

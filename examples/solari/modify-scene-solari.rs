@@ -1,26 +1,22 @@
-#[cfg(not(all(feature = "webgl2", target_arch = "wasm32")))]
-use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::{
-    asset::LoadBuilder,
     camera::CameraMainTextureUsages,
     color::LinearRgba,
     core_pipeline::tonemapping::Tonemapping,
     input::keyboard::KeyboardInput,
-    mesh::Indices,
     pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
     post_process::bloom::Bloom,
     prelude::*,
     render::render_resource::TextureUsages,
-    solari::{SolariPlugins, prelude::SolariLighting, scene::RaytracingMesh3d},
-    world_serialization::WorldInstanceReady,
+    solari::{SolariPlugins, prelude::SolariLighting},
 };
 use bevy_vox_scene::{VoxLoaderSettings, VoxScenePlugin};
 use rand::Rng;
 use std::f32::consts::PI;
+#[path = "../shared/mod.rs"]
 mod shared;
 use shared::{PanOrbitCamera, PanOrbitCameraPlugin};
 
-/// Uses an observer triggered by `VoxelModelInstance` being added to add extra components into the scene graph.
+/// Demonstrates loading voxel meshes prepared for Solari.
 /// Press any key to toggle the fish tank black-light on and off
 fn main() {
     App::new()
@@ -50,6 +46,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
         },
+        // Solari doesn't support refraction yet, so transmission is still screen space
         ScreenSpaceTransmission {
             steps: 1,
             quality: ScreenSpaceTransmissionQuality::High,
@@ -57,12 +54,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         Transform::from_xyz(0.0, 1.5, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
         Tonemapping::BlenderFilmic,
         PanOrbitCamera::default(),
-        Bloom {
-            intensity: 0.3,
-            ..default()
-        },
-        TemporalAntiAliasing::default(),
-        // Msaa::Off and CameraMainTextureUsages with STORAGE_BINDING are required for Solari
+        Bloom::ANAMORPHIC,
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
         SolariLighting::default(),
@@ -70,15 +62,16 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let asset = assets
         .load_builder()
         .with_settings(|settings: &mut VoxLoaderSettings| {
-            settings.emission_strength = 250_000.0;
+            // 3. Enable solari in VoxLoaderSettings
+            settings.solari = true;
+            // solari requires brighter than usual emission:
+            settings.emission_strength = 50_000.0;
         })
         .load("study.vox#tank"); // "tank" is the name of the group containing the glass walls, the body of water, the scenery in the tank and the fish
-    commands
-        .spawn((
-            WorldAssetRoot(asset),
-            Transform::from_scale(Vec3::splat(0.05)),
-        ))
-        .observe(add_raytracing_meshes_on_scene_load);
+    commands.spawn((
+        WorldAssetRoot(asset),
+        Transform::from_scale(Vec3::splat(0.05)),
+    ));
     commands.add_observer(on_spawn_voxel_instance);
 }
 
@@ -100,47 +93,6 @@ fn on_spawn_voxel_instance(
             entity_commands.insert(Fish(rng.random_range(5.0..10.0)));
         }
         _ => {}
-    }
-}
-
-fn add_raytracing_meshes_on_scene_load(
-    scene_ready: On<WorldInstanceReady>,
-    children: Query<&Children>,
-    mesh_query: Query<&Mesh3d>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut commands: Commands,
-) {
-    for descendant in children.iter_descendants(scene_ready.entity) {
-        if let Ok((Mesh3d(mesh_handle))) =
-            mesh_query.get(descendant)
-        {
-            // Add raytracing mesh component
-            commands
-                .entity(descendant)
-                .insert(RaytracingMesh3d(mesh_handle.clone()));
-
-            // Ensure meshes are Solari compatible
-            let mut mesh = meshes.get_mut(mesh_handle).unwrap();
-            if !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0) {
-                let vertex_count = mesh.count_vertices();
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; vertex_count]);
-                mesh.insert_attribute(
-                    Mesh::ATTRIBUTE_TANGENT,
-                    vec![[0.0, 0.0, 0.0, 0.0]; vertex_count],
-                );
-            }
-            if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
-                mesh.generate_tangents().unwrap();
-            }
-            if mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
-                mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
-            }
-            if let Some(indices) = mesh.indices_mut()
-                && let Indices::U16(_) = indices
-            {
-                *indices = Indices::U32(indices.iter().map(|i| i as u32).collect());
-            }
-        }
     }
 }
 
