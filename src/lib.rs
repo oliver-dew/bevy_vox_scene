@@ -52,6 +52,7 @@ use bevy::{
     animation::AnimationPlugin,
     app::{App, Plugin},
     asset::AssetApp,
+    camera::primitives::Aabb,
 };
 
 #[cfg(feature = "export")]
@@ -119,7 +120,7 @@ impl Plugin for VoxScenePlugin {
             .register_type::<VoxelLayer>()
             .register_type::<VoxelModelInstance>()
             .register_type::<StaticVoxelChunks>()
-            .register_type::<bevy::camera::primitives::Aabb>()
+            .register_type::<Aabb>()
             .register_type::<VoxelModelSource>()
             .register_type::<VoxelPaletteSource>()
             .register_type::<VoxelCloudSource>()

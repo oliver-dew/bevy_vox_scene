@@ -55,7 +55,7 @@ fn setup(
             ..default()
         }),
         AtmosphereSettings::default(),
-        Exposure { ev100: 13.0 },
+        Exposure { ev100: 10.0 },
         Bloom::NATURAL,
         AtmosphereEnvironmentMapLight::default(),
         DepthOfField {
@@ -77,7 +77,7 @@ fn setup(
     commands.spawn((
         DirectionalLight {
             shadow_maps_enabled: true,
-            illuminance: lux::RAW_SUNLIGHT,
+            illuminance: lux::FULL_DAYLIGHT,
             ..default()
         },
         Transform::from_xyz(-0.2, 0.6, 1.0).looking_at(Vec3::ZERO, Vec3::Y),

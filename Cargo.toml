@@ -39,6 +39,9 @@ opt-level = 3
 [profile.dev.package."*"]
 opt-level = 3
 
+[lints.clippy]
+absolute_paths = "warn"
+
 [features]
 default = ["modify_voxels", "generate_voxels", "pbr_transmission_textures"]
 modify_voxels = []

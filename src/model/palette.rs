@@ -121,8 +121,8 @@ impl VoxelPalette {
         }
 
         let (first_stop, first_element) = &deduped[0];
-        for index in 0..=*first_stop as usize {
-            elements[index] = first_element.clone();
+        for element in elements.iter_mut().take(*first_stop as usize + 1) {
+            *element = first_element.clone();
         }
 
         for window in deduped.windows(2) {
@@ -160,8 +160,8 @@ impl VoxelPalette {
         }
 
         let (last_stop, last_element) = &deduped[deduped.len() - 1];
-        for index in *last_stop as usize..256 {
-            elements[index] = last_element.clone();
+        for element in elements.iter_mut().take(256).skip(*last_stop as usize) {
+            *element = last_element.clone();
         }
 
         VoxelPalette::new(elements, uses_srgb)

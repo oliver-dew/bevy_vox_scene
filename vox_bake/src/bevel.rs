@@ -303,7 +303,7 @@ struct Crossing {
 }
 
 // Binary cube contours are built from marching squares on the six cell faces.
-// At checkerboards, connect the two crossings around each occupied corner.
+// At checkerboards, contour around the empty corners to join diagonal strokes.
 // Every adjacent cell makes the same choice on its shared face.
 fn append_turn(
     output: &mut Output<'_>,
@@ -374,7 +374,7 @@ fn append_turn(
             match count {
                 2 => connect(active[0], active[1]),
                 4 => {
-                    for i in (0..4).filter(|&i| occupied[square[i]]) {
+                    for i in (0..4).filter(|&i| !occupied[square[i]]) {
                         connect(edges[(i + 3) % 4], edges[i]);
                     }
                 }

@@ -101,7 +101,7 @@ impl VoxelModel {
             point: position.as_ivec3(),
             size: self.size(),
         })?;
-        let voxel: Voxel = raw_voxel.clone().into();
+        let voxel: Voxel = (*raw_voxel).into();
         Ok(voxel)
     }
 

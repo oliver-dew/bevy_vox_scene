@@ -1,13 +1,5 @@
 use bevy::{
-    camera::CameraMainTextureUsages,
-    color::LinearRgba,
-    core_pipeline::tonemapping::Tonemapping,
-    input::keyboard::KeyboardInput,
-    pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
-    post_process::bloom::Bloom,
-    prelude::*,
-    render::render_resource::TextureUsages,
-    solari::{SolariPlugins, prelude::SolariLighting},
+    anti_alias::taa::TemporalAntiAliasing, camera::CameraMainTextureUsages, color::LinearRgba, core_pipeline::tonemapping::Tonemapping, input::keyboard::KeyboardInput, pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality}, post_process::bloom::Bloom, prelude::*, render::render_resource::TextureUsages, solari::{SolariPlugins, prelude::SolariLighting},
 };
 use bevy_vox_scene::{VoxLoaderSettings, VoxScenePlugin};
 use rand::Rng;
@@ -57,6 +49,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         Bloom::ANAMORPHIC,
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
+        TemporalAntiAliasing::default(),
         SolariLighting::default(),
     ));
     let asset = assets

@@ -23,7 +23,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vox_bake::{UnitOffset, VoxBakeSettings, VoxelMesher, VoxelTextureMode};
 
-use crate::model::{VoxelModel, VoxelPalette};
+#[cfg(feature = "modify_voxels")]
+use crate::model::editable_chunks::ChunkAssets;
+use crate::model::{
+    VoxelModel, VoxelPalette,
+    cloud::create_cloud_image,
+    mesh::{bake_render_model, disable_baked_ambient_occlusion, to_bevy_mesh},
+};
 
 pub(super) struct LoadedVoxelModel {
     name: String,
@@ -61,7 +67,7 @@ impl LabeledChunkAssets<'_, '_> {
 }
 
 #[cfg(feature = "modify_voxels")]
-impl crate::model::editable_chunks::ChunkAssets for LabeledChunkAssets<'_, '_> {
+impl ChunkAssets for LabeledChunkAssets<'_, '_> {
     fn mesh(&mut self, mesh: bevy::mesh::Mesh) -> bevy::asset::Handle<bevy::mesh::Mesh> {
         self.add(mesh)
     }
@@ -256,9 +262,7 @@ impl VoxSceneLoader {
             )));
         }
         let mut bake_settings = VoxBakeSettings::from(settings);
-        if settings.solari
-            && crate::model::mesh::disable_baked_ambient_occlusion(&mut bake_settings)
-        {
+        if settings.solari && disable_baked_ambient_occlusion(&mut bake_settings) {
             bevy::log::warn!(
                 "Baked ambient occlusion is unsupported with Solari and will be disabled for {}",
                 load_context.path()
@@ -268,8 +272,7 @@ impl VoxSceneLoader {
             if editable_chunk_size.is_some() {
                 Ok(None)
             } else {
-                crate::model::mesh::bake_render_model(grid, palette, &bake_settings, chunk_size)
-                    .map(Some)
+                bake_render_model(grid, palette, &bake_settings, chunk_size).map(Some)
             }
         })
         .map_err(|error| VoxLoaderError::InvalidAsset(anyhow!(error)))?;
@@ -348,7 +351,7 @@ impl VoxSceneLoader {
                         crate::model::configure_material(&mut material, baked.average_ior, &model);
                         load_context.add_labeled_asset(material_label.clone(), material);
                     }
-                    let mesh = crate::model::mesh::to_bevy_mesh(atlas.mesh, usage, model.solari);
+                    let mesh = to_bevy_mesh(atlas.mesh, usage, model.solari);
                     let bounds = baked.chunked.then(|| mesh.get_aabb()).flatten();
                     load_context.add_labeled_asset(mesh_label.clone(), mesh);
                     meshes.push(LoadedVoxelMesh {
@@ -361,7 +364,7 @@ impl VoxSceneLoader {
                 baked.volume.as_ref().map(|cloud| {
                     load_context.add_labeled_asset(
                         format!("{}@cloud-image", name),
-                        crate::model::cloud::create_cloud_image(cloud),
+                        create_cloud_image(cloud),
                     )
                 });
                 if settings.retain_voxel_data {

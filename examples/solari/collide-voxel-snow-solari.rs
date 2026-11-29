@@ -1,21 +1,11 @@
 use std::time::Duration;
 
 use bevy::{
-    asset::{AssetApp, io::AssetSourceBuilder},
-    camera::CameraMainTextureUsages,
-    core_pipeline::tonemapping::Tonemapping,
-    light::{Atmosphere, AtmosphereEnvironmentMapLight, SunDisk, atmosphere::ScatteringMedium},
-    pbr::AtmosphereSettings,
-    post_process::{
+    anti_alias::taa::TemporalAntiAliasing, asset::{AssetApp, io::AssetSourceBuilder}, camera::CameraMainTextureUsages, core_pipeline::tonemapping::Tonemapping, light::{Atmosphere, AtmosphereEnvironmentMapLight, SunDisk, atmosphere::ScatteringMedium}, pbr::AtmosphereSettings, post_process::{
         bloom::Bloom,
         dof::{DepthOfField, DepthOfFieldMode},
         effect_stack::ChromaticAberration,
-    },
-    prelude::*,
-    render::{render_resource::TextureUsages, view::NoIndirectDrawing},
-    solari::{SolariPlugins, prelude::SolariLighting},
-    time::common_conditions::on_timer,
-    world_serialization::WorldInstanceReady,
+    }, prelude::*, render::{render_resource::TextureUsages, view::NoIndirectDrawing}, solari::{SolariPlugins, prelude::SolariLighting}, time::common_conditions::on_timer, world_serialization::WorldInstanceReady,
 };
 use bevy_vox_scene::{
     VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelChunks, VoxelInstanceReady, VoxelModel,
@@ -85,18 +75,19 @@ fn setup(
         PanOrbitCamera::default(),
         Bloom::ANAMORPHIC,
         AtmosphereEnvironmentMapLight::default(),
-        DepthOfField {
-            mode: DepthOfFieldMode::Bokeh,
-            focal_distance: 8.,
-            aperture_f_stops: 0.006,
-            ..default()
-        },
+        // DepthOfField {
+        //     mode: DepthOfFieldMode::Bokeh,
+        //     focal_distance: 8.,
+        //     aperture_f_stops: 0.006,
+        //     ..default()
+        // },
         ChromaticAberration {
             intensity: 0.02,
             ..default()
         },
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
+        TemporalAntiAliasing::default(),
         SolariLighting::default(),
         NoIndirectDrawing,
     ));
@@ -118,7 +109,7 @@ fn setup(
         .with_settings(|settings: &mut VoxLoaderSettings| {
             settings.voxel_chunks = Some(VoxelChunks::Editable(16));
             settings.solari = true;
-            settings.emission_strength = 50_000.0;
+            settings.emission_strength = 100_000.0;
             settings.mesher = VoxelMesher::Beveled;
         })
         .load("study.vox#workstation");

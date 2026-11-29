@@ -167,7 +167,7 @@ transmission uses the `pbr_transmission_textures` feature, enabled by default.
 
 ### Bevelled meshing
 
-Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, or pass `--beveled` to `vox-to-gltf`, to chamfer exposed edges and corners by half a voxel. Flat regions still merge greedily, and bevels use the same PBR textures in both packed and palette modes. Models baked with outer faces disabled use square edges so they can meet adjacent tiles.
+Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, or pass `--beveled` to `vox-to-gltf`, to chamfer exposed edges and corners by half a voxel. On a 2×2 checkerboard in any plane, the bevel joins the diagonally adjacent occupied voxels. Flat regions still merge greedily, and bevels use the same PBR textures in both packed and palette modes. Models baked with outer faces disabled use square edges so they can meet adjacent tiles.
 
 ### Packed textures
 

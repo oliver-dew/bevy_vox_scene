@@ -1,26 +1,12 @@
 use bevy::{
-    animation::AnimatedBy,
-    app::AnimationSystems,
-    camera::{CameraMainTextureUsages, Exposure},
-    input::keyboard::KeyboardInput,
-    light::{
-        Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder,
-        DirectionalLightShadowMap, ShadowFilteringMethod, atmosphere::ScatteringMedium,
-        light_consts::lux,
-    },
-    pbr::AtmosphereSettings,
-    post_process::{
-        bloom::Bloom,
-        dof::{DepthOfField, DepthOfFieldMode},
-    },
-    prelude::*,
-    render::{render_resource::TextureUsages, view::Tonemapping},
-    solari::{SolariPlugins, prelude::SolariLighting},
-    transform::TransformSystems,
+    animation::AnimatedBy, anti_alias::taa::TemporalAntiAliasing, app::AnimationSystems, camera::{CameraMainTextureUsages, Exposure}, input::keyboard::KeyboardInput, light::{
+        Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLightShadowMap,
+        ShadowFilteringMethod, SunDisk, atmosphere::ScatteringMedium, light_consts::lux,
+    }, pbr::AtmosphereSettings, post_process::bloom::Bloom, prelude::*, render::{render_resource::TextureUsages, view::Tonemapping}, solari::{SolariPlugins, prelude::SolariLighting}, transform::TransformSystems,
 };
 use bevy_vox_scene::{VoxLoaderSettings, VoxScenePlugin, VoxelInstanceReady};
 use flipbook::FlipbookPlayer;
-use vox_bake::VoxelTextureMode;
+use vox_bake::{VoxelMesher, VoxelTextureMode};
 
 const VOXEL_SIZE: f32 = 0.1;
 const TARGET_DIST: f32 = 550. * VOXEL_SIZE;
@@ -47,7 +33,7 @@ fn setup(
 ) {
     commands.spawn((
         Camera3d::default(),
-        ShadowFilteringMethod::Hardware2x2,
+        // ShadowFilteringMethod::Hardware2x2,
         // Because `OrthographicProjection` doesn't work well with `Atmosphere`,
         // we are instead using a long lens, 200m super 35 equivalent
         Projection::Perspective(PerspectiveProjection {
@@ -58,16 +44,11 @@ fn setup(
         Exposure { ev100: 13.0 },
         Bloom::NATURAL,
         AtmosphereEnvironmentMapLight::default(),
-        DepthOfField {
-            mode: DepthOfFieldMode::Gaussian,
-            focal_distance: TARGET_DIST,
-            aperture_f_stops: 0.2,
-            ..default()
-        },
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
         SolariLighting::default(),
-        Tonemapping::AcesFitted,
+        TemporalAntiAliasing::default(),
+        // Tonemapping::AcesFitted,
     ));
 
     commands.spawn(Atmosphere::earth(
@@ -76,20 +57,13 @@ fn setup(
 
     // Sun
     commands.spawn((
+        SunDisk::EARTH,
         DirectionalLight {
-            shadow_maps_enabled: true,
-            illuminance: lux::RAW_SUNLIGHT,
+            shadow_maps_enabled: false,
+            illuminance: lux::FULL_DAYLIGHT,
             ..default()
         },
         Transform::from_xyz(-0.2, 0.6, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
-        // Concentrate the shadow texels on this narrow, shallow long-lens view.
-        CascadeShadowConfigBuilder {
-            num_cascades: 1,
-            minimum_distance: 0.05 * VOXEL_SIZE,
-            maximum_distance: 1200.0 * VOXEL_SIZE,
-            ..default()
-        }
-        .build(),
     ));
 
     commands
@@ -101,6 +75,8 @@ fn setup(
                     settings.diffuse_roughness = 0.95;
                     settings.texture_mode = VoxelTextureMode::Palette;
                     settings.solari = true;
+                    settings.emission_strength = 1500_000.0;
+                    settings.mesher = VoxelMesher::Beveled;
                 })
                 .load("deer.vox"),
         ))

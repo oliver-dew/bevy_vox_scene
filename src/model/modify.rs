@@ -124,11 +124,11 @@ impl VoxelModelAssets<'_, '_> {
                 for z in start.z..end.z {
                     let index =
                         vox_bake::linearize([x as u32, y as u32, z as u32], model.grid.dimensions);
-                    let source: Voxel = model.grid.voxels[index].clone().into();
+                    let source: Voxel = model.grid.voxels[index].into();
                     updated[index] = RawVoxel::from(modify(
                         IVec3::new(x, y, z) - leading_padding,
                         &source,
-                        &*model,
+                        &model,
                     ));
                 }
             }

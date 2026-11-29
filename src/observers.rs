@@ -99,7 +99,7 @@ pub(crate) fn on_voxel_scene_ready(
                 scene_root: vox_scene.entity,
                 instance: logical_instance,
                 model_name: maybe_name.map(|name| name.to_string()),
-                layer_name: maybe_layer.map(|layer| layer.name.clone()).flatten(),
+                layer_name: maybe_layer.and_then(|layer| layer.name.clone()),
             };
             commands.trigger(event);
         }

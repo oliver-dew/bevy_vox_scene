@@ -725,6 +725,49 @@ mod tests {
     }
 
     #[test]
+    fn bevel_bridges_diagonal_strokes_in_each_plane() {
+        let palette = BakedPalette::new(vec![BakedMaterial::default()], true);
+        let settings = VoxBakeSettings {
+            mesher: VoxelMesher::Beveled,
+            ..Default::default()
+        };
+        for axis in 0..3 {
+            let u = (axis + 1) % 3;
+            let v = (axis + 2) % 3;
+            let mut dimensions = [2; 3];
+            dimensions[axis] = 1;
+            let mut grid = VoxelGrid::empty(dimensions, true);
+            let first = grid.linearize([1; 3]);
+            let mut second = [2; 3];
+            second[axis] = 1;
+            let second = grid.linearize(second);
+            grid.voxels[first] = RawVoxel(0);
+            grid.voxels[second] = RawVoxel(0);
+            let mesh = bake_model(&grid, &palette, &settings)
+                .unwrap()
+                .surface
+                .unwrap()
+                .mesh;
+            // The contour through the center plane crosses between the two
+            // occupied voxels on both sides of the bridge.
+            for sign in [-0.5, 0.5] {
+                let mut a = [0.0; 3];
+                let mut b = [0.0; 3];
+                a[u] = sign;
+                b[v] = -sign;
+                assert!(
+                    mesh.indices.chunks_exact(3).any(|triangle| {
+                        let positions = [triangle[0], triangle[1], triangle[2]]
+                            .map(|index| mesh.positions[index as usize]);
+                        positions.contains(&a) && positions.contains(&b)
+                    }),
+                    "missing bridge on axis {axis}, side {sign}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn beveled_box_keeps_six_greedy_planes_and_outward_chamfers() {
         use glam::Vec3;
 
