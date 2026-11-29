@@ -20,7 +20,7 @@ Here is the [study example scene](examples/transmission-scene.rs) as rendered by
 And this is the same scene in Bevy:
 ![The same scene in Bevy](assets/study-bevy.jpg)
 
-Almost all Magica Voxel material types are supported. Bevy's screen space transmission does a great job of rendering glass materials, while Magica Voxel cloud materials are imported into Bevy as volumetric fog.
+Almost all Magica Voxel material types are supported. Bevy's screen space transmission does a great job of rendering glass materials, while Magica Voxel cloud materials are imported into Bevy as volumetric fog. Use bevy's solari real-time lighting to render accurate reflective materials and light your scene with emissive voxels.
 
 `bevy_vox_scene` achieves this by generating per-model texture atlases that capture the differing color, metalness, roughness, emission, and transparency of each visible voxel, and a volumetric texture for models containing cloud materials.
 
@@ -195,7 +195,7 @@ Set `mesher: VoxelMesher::Beveled` in `VoxLoaderSettings` or `VoxBakeSettings`, 
 ## Limitations and workarounds
 
 - When spawning individual named meshes as subassets (`assets.load("study.vox#desk")`), you'll need to ensure that the name you have given it in Magica Voxel is unique within the file. Avoid names that begin with the word `material` or `model` as these are reserved for the various subassets that make up the scene.
-- In MagicaVoxel's raytraced renders, emissive materials contribute to the lighting of a scene. Emissive materials do not currently do this in Bevy, they just glow. If in future Bevy implements a global illumination system, then emissive materials would contribute to the lighting.
+- In MagicaVoxel's raytraced renders, emissive materials contribute to the lighting of a scene. Use bevy_vox_scene's "solari" feature and bevy's "bevy_solari" feature to achieve a similar effect.
 - Material properties (color, roughness, metalness, emission, transparency) are represented by per-model texture atlases indexed by mesh UVs. `VoxelTextureMode::Packed(TexturePackSettings::default())` (the default) packs merged face islands at one texel per voxel to reduce geometry. `VoxelTextureMode::Palette` retains 16x16 palette textures and color-based face merging when lower texture memory is preferable. Neither mode supports "Minecraft" style textures tiled over each voxel; for that effect, consider using [the `bevy_vox_mesh` crate](https://crates.io/crates/bevy_vox_mesh) instead.
 
 ### Transparent materials

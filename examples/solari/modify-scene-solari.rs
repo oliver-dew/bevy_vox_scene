@@ -1,5 +1,14 @@
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing, camera::CameraMainTextureUsages, color::LinearRgba, core_pipeline::tonemapping::Tonemapping, input::keyboard::KeyboardInput, pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality}, post_process::bloom::Bloom, prelude::*, render::render_resource::TextureUsages, solari::{SolariPlugins, prelude::SolariLighting},
+    anti_alias::taa::TemporalAntiAliasing,
+    camera::CameraMainTextureUsages,
+    color::LinearRgba,
+    core_pipeline::tonemapping::Tonemapping,
+    input::keyboard::KeyboardInput,
+    pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::render_resource::TextureUsages,
+    solari::{SolariPlugins, prelude::SolariLighting},
 };
 use bevy_vox_scene::{VoxLoaderSettings, VoxScenePlugin};
 use rand::Rng;
@@ -55,7 +64,6 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let asset = assets
         .load_builder()
         .with_settings(|settings: &mut VoxLoaderSettings| {
-            // 3. Enable solari in VoxLoaderSettings
             settings.solari = true;
             // solari requires brighter than usual emission:
             settings.emission_strength = 50_000.0;

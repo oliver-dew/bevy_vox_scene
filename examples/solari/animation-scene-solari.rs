@@ -1,8 +1,18 @@
 use bevy::{
-    animation::AnimatedBy, anti_alias::taa::TemporalAntiAliasing, app::AnimationSystems, camera::{CameraMainTextureUsages, Exposure}, input::keyboard::KeyboardInput, light::{
-        Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLightShadowMap,
-        ShadowFilteringMethod, SunDisk, atmosphere::ScatteringMedium, light_consts::lux,
-    }, pbr::AtmosphereSettings, post_process::bloom::Bloom, prelude::*, render::{render_resource::TextureUsages, view::Tonemapping}, solari::{SolariPlugins, prelude::SolariLighting}, transform::TransformSystems,
+    animation::AnimatedBy,
+    app::AnimationSystems,
+    camera::{CameraMainTextureUsages, Exposure},
+    input::keyboard::KeyboardInput,
+    light::{
+        Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLightShadowMap, SunDisk,
+        atmosphere::ScatteringMedium, light_consts::lux,
+    },
+    pbr::AtmosphereSettings,
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::render_resource::TextureUsages,
+    solari::{SolariPlugins, prelude::SolariLighting},
+    transform::TransformSystems,
 };
 use bevy_vox_scene::{VoxLoaderSettings, VoxScenePlugin, VoxelInstanceReady};
 use flipbook::FlipbookPlayer;
@@ -33,7 +43,6 @@ fn setup(
 ) {
     commands.spawn((
         Camera3d::default(),
-        // ShadowFilteringMethod::Hardware2x2,
         // Because `OrthographicProjection` doesn't work well with `Atmosphere`,
         // we are instead using a long lens, 200m super 35 equivalent
         Projection::Perspective(PerspectiveProjection {
@@ -47,8 +56,6 @@ fn setup(
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
         SolariLighting::default(),
-        TemporalAntiAliasing::default(),
-        // Tonemapping::AcesFitted,
     ));
 
     commands.spawn(Atmosphere::earth(

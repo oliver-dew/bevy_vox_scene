@@ -1,11 +1,17 @@
 use std::time::Duration;
 
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing, asset::{AssetApp, io::AssetSourceBuilder}, camera::CameraMainTextureUsages, core_pipeline::tonemapping::Tonemapping, light::{Atmosphere, AtmosphereEnvironmentMapLight, SunDisk, atmosphere::ScatteringMedium}, pbr::AtmosphereSettings, post_process::{
-        bloom::Bloom,
-        dof::{DepthOfField, DepthOfFieldMode},
-        effect_stack::ChromaticAberration,
-    }, prelude::*, render::{render_resource::TextureUsages, view::NoIndirectDrawing}, solari::{SolariPlugins, prelude::SolariLighting}, time::common_conditions::on_timer, world_serialization::WorldInstanceReady,
+    asset::{AssetApp, io::AssetSourceBuilder},
+    camera::CameraMainTextureUsages,
+    core_pipeline::tonemapping::Tonemapping,
+    light::{Atmosphere, AtmosphereEnvironmentMapLight, SunDisk, atmosphere::ScatteringMedium},
+    pbr::AtmosphereSettings,
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::{render_resource::TextureUsages, view::NoIndirectDrawing},
+    solari::{SolariPlugins, prelude::SolariLighting},
+    time::common_conditions::on_timer,
+    world_serialization::WorldInstanceReady,
 };
 use bevy_vox_scene::{
     VoxLoaderSettings, VoxScenePlugin, Voxel, VoxelChunks, VoxelInstanceReady, VoxelModel,
@@ -23,6 +29,8 @@ enum AppState {
     Loading,
     Ready,
 }
+
+const EMISSIVE_STRENGTH: f32 = 20_000.0;
 
 // When a snowflake lands on the scenery, it is added to scenery's voxel data, so that snow gradually builds up
 fn main() {
@@ -45,11 +53,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (
-                spawn_snow.run_if(on_timer(snow_spawn_freq)),
-                update_snow,
-                focus_camera,
-            )
+            (spawn_snow.run_if(on_timer(snow_spawn_freq)), update_snow)
                 .run_if(in_state(AppState::Ready)),
         )
         .init_state::<AppState>()
@@ -75,19 +79,8 @@ fn setup(
         PanOrbitCamera::default(),
         Bloom::ANAMORPHIC,
         AtmosphereEnvironmentMapLight::default(),
-        // DepthOfField {
-        //     mode: DepthOfFieldMode::Bokeh,
-        //     focal_distance: 8.,
-        //     aperture_f_stops: 0.006,
-        //     ..default()
-        // },
-        ChromaticAberration {
-            intensity: 0.02,
-            ..default()
-        },
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Msaa::Off,
-        TemporalAntiAliasing::default(),
         SolariLighting::default(),
         NoIndirectDrawing,
     ));
@@ -109,7 +102,7 @@ fn setup(
         .with_settings(|settings: &mut VoxLoaderSettings| {
             settings.voxel_chunks = Some(VoxelChunks::Editable(16));
             settings.solari = true;
-            settings.emission_strength = 100_000.0;
+            settings.emission_strength = EMISSIVE_STRENGTH;
             settings.mesher = VoxelMesher::Beveled;
         })
         .load("study.vox#workstation");
@@ -135,27 +128,12 @@ fn setup(
 
 fn snowflake_settings(settings: &mut VoxLoaderSettings) {
     settings.solari = true;
-    settings.emission_strength = 50_000.0;
+    settings.emission_strength = EMISSIVE_STRENGTH;
     settings.mesher = VoxelMesher::Beveled;
 }
 
 /// Mark the workstation's voxel model roots as scenery and focus on the screen.
 fn identify_scenery(trigger: On<VoxelInstanceReady>, mut commands: Commands) {
-    let Some(name) = &trigger.model_name else {
-        return;
-    };
-    match name.as_str() {
-        "snowflake" => panic!(
-            "This should never be executed, because this observer is scoped to the 'workstation' scene graph"
-        ),
-        "workstation/computer" => {
-            // Focus on the computer screen by suppling the local voxel coordinates of the center of the screen
-            commands
-                .entity(trigger.instance)
-                .insert(FocalPoint(Vec3::new(0., 0., 9.)));
-        }
-        _ => {}
-    }
     commands.entity(trigger.instance).insert(Scenery);
 }
 
@@ -166,10 +144,6 @@ struct Snowflake(Quat);
 /// Something solid that the snow can settle on
 #[derive(Component)]
 struct Scenery;
-
-/// Focal point for the camera to focus on
-#[derive(Component)]
-struct FocalPoint(Vec3);
 
 #[derive(EntityEvent)]
 struct SnowflakeCollision {
@@ -282,21 +256,6 @@ fn on_flake_collision(
             },
         )
         .expect("scenery model is remeshable");
-}
-
-// Focus the camera on the focal point when the camera is first added and when it moves
-fn focus_camera(
-    mut camera: Query<(&mut DepthOfField, &GlobalTransform), Changed<Transform>>,
-    target: Query<(&GlobalTransform, &FocalPoint)>,
-) {
-    let Some((target_xform, focal_point)) = target.iter().next() else {
-        return;
-    };
-    let Ok((mut dof, camera_xform)) = camera.single_mut() else {
-        return;
-    };
-    let target_point = target_xform.transform_point(focal_point.0);
-    dof.focal_distance = camera_xform.translation().distance(target_point);
 }
 
 #[cfg(test)]

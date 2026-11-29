@@ -125,7 +125,7 @@ impl Plugin for VoxScenePlugin {
             .register_type::<VoxelPaletteSource>()
             .register_type::<VoxelCloudSource>()
             .register_type::<VoxelMeshAssetUsage>()
-            .register_asset_loader(VoxSceneLoader)
+            .register_asset_loader(VoxSceneLoader::default())
             .add_observer(observers::on_voxel_scene_ready);
         #[cfg(feature = "solari")]
         {

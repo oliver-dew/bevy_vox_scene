@@ -2,9 +2,7 @@
 
 ## 0.24
 
-- Removed `VoxScenePlugin::global_settings`. Pass `VoxLoaderSettings` through Bevy’s `LoadBuilder::with_settings` or asset metadata.
-
-Two new features:
+Three new features:
 
 ### 1. Bevelled meshes
 
@@ -18,6 +16,19 @@ Chunking supports two use cases:
 
 Chunking works with both palette and packed texture modes, with the greedy mesher and the new bevelled mesher.
 
+### 3. Opt-in Solari integration
+
+Solari is bevy's real-time raytraced lighting solution, available on NVIDIA GPUs and Apple M3 and upwards.
+- Add bevy_vox_scene's "solari" feature and bevy's "bevy_solari" feature
+- Add `SolariPlugins`
+- Add `SolariLighting` and associated Components to your camera
+- Load scenes with `VoxLoaderSettings::solari` set to true or generate scenes with `VoxelSceneSettings::solari` set to true
+
+This will add solari `RenderMesh3d` into your scene, with support for chunking, bevelling, animations, and hot reloading. See the [solari examples folder](./examples/solari/) for more details.
+
+### Breaking changes
+
+- Removed `VoxScenePlugin::global_settings`. Pass `VoxLoaderSettings` through Bevy’s `LoadBuilder::with_settings` or asset metadata.
 
 ## 0.23
 
